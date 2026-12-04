@@ -185,6 +185,8 @@ def build_hooks(
 
         async def _reassert() -> None:
             await cec_control.set_stream_path_and_active_source(adapter, phys_addr)
+            # Puts the receiver back on the TV/ARC input as well.
+            await cec_control.wake_non_tv_targets(adapter, phys_addr, cec.standby_targets)
 
         follower = cec_follower.CecFollower(
             adapter, phys_addr, _reassert, health, guard_s=cec.active_source_guard_s
@@ -230,24 +232,34 @@ def build_hooks(
         resources.screen_lock_cookie =await screen_lock_actions.activate_couch(config.screen_lock, health)
         resources.notifications_cookie = await notifications_actions.activate_couch(config.notifications, health)
         cec = _current_cec()
+        adapter = None
+        tv_on = False
         if cec.enabled:
             adapter = await _cec_adapter(cec)
             if adapter is None:
                 health.failed("cec", "CEC enabled but no adapter found at activation time")
             else:
-                resources.cec_retry_task = await cec_control.wake_and_select_input(
-                    adapter,
-                    cec.active_source_phys_addr or None,
-                    health,
-                    wake_delay_s=cec.wake_delay_s,
-                    retries=cec.active_source_retries,
-                    retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=cec.standby_targets,
-                )
-                health.ok("cec", "wake + active-source sent")
-                _start_follower(adapter, cec)
-                _spawn_wake_verify(adapter, cec)
-        await display_actions.activate_couch(_current_display(), health)
+                tv_on = await cec_control.power_status(adapter, 0) == "on"
+        if tv_on:
+            # TV already on: give its HDMI input a signal BEFORE switching
+            # to it. Switching first left the TV on an input with no signal
+            # for ~5s, and the TV went to <Standby> (CEC monitor 2026-12-04).
+            await display_actions.activate_couch(_current_display(), health, settle_s=0.0)
+        if adapter is not None:
+            resources.cec_retry_task = await cec_control.wake_and_select_input(
+                adapter,
+                cec.active_source_phys_addr or None,
+                health,
+                wake_delay_s=cec.wake_delay_s,
+                retries=cec.active_source_retries,
+                retry_delay_s=cec.active_source_retry_delay_s,
+                wake_targets=cec.standby_targets,
+            )
+            health.ok("cec", "wake + active-source sent")
+            _start_follower(adapter, cec)
+            _spawn_wake_verify(adapter, cec)
+        if not tv_on:
+            await display_actions.activate_couch(_current_display(), health)
         await audio_actions.activate_couch(_current_audio(), health)
         if config.shortcuts.exit_couch_enabled:
             await resources.manual_exit_watcher.start(device_id)
