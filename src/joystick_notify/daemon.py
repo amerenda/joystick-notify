@@ -172,14 +172,6 @@ def build_hooks(
         found = await cec_discover.ensure_adapter(health)
         return cec.adapter or found
 
-    def _wake_targets(cec: CecConfig) -> list[int] | None:
-        # Non-TV targets (the receiver) get a wake only when configured:
-        # see CecConfig.wake_non_tv_targets.
-        return cec.standby_targets if cec.wake_non_tv_targets else None
-
-    def _verify_targets(cec: CecConfig) -> list[int]:
-        return cec.standby_targets if cec.wake_non_tv_targets else [0]
-
     def _stop_follower() -> None:
         if resources.cec_follower is not None:
             resources.cec_follower.stop()
@@ -213,7 +205,7 @@ def build_hooks(
         async def _verify() -> None:
             unconfirmed = await cec_control.wake_and_verify(
                 adapter,
-                _verify_targets(cec),
+                cec.standby_targets,
                 health,
                 attempts=cec.wake_verify_attempts,
                 delay_s=cec.wake_verify_delay_s,
@@ -250,7 +242,7 @@ def build_hooks(
                     wake_delay_s=cec.wake_delay_s,
                     retries=cec.active_source_retries,
                     retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=_wake_targets(cec),
+                    wake_targets=cec.standby_targets,
                 )
                 health.ok("cec", "wake + active-source sent")
                 _start_follower(adapter, cec)
@@ -397,7 +389,7 @@ def build_hooks(
                     wake_delay_s=cec.wake_delay_s,
                     retries=cec.active_source_retries,
                     retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=_wake_targets(cec),
+                    wake_targets=cec.standby_targets,
                 )
                 if resources.cec_follower is not None and resources.cec_follower.running:
                     resources.cec_follower.power_on = True
