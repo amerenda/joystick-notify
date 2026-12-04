@@ -363,6 +363,7 @@ async def test_activate_couch_spawns_wake_verify_task_that_updates_health(tmp_pa
     config.cec.enabled = True
     config.cec.adapter = "/dev/cec0"
     config.cec.standby_targets = [0, 5]
+    config.cec.wake_non_tv_targets = True
     config.shortcuts.exit_couch_enabled = False
     config_path = tmp_path / "config.toml"
     config_store.save(config, config_path)
@@ -379,6 +380,117 @@ async def test_activate_couch_spawns_wake_verify_task_that_updates_health(tmp_pa
     assert adapter == "/dev/cec0"
     assert targets == [0, 5]
     assert health.get("cec").reason == "wake confirmed for all targets"
+
+
+@pytest.mark.asyncio
+async def test_activate_couch_wakes_and_verifies_tv_only_by_default(tmp_path, monkeypatch):
+    """Default cec.wake_non_tv_targets=false: no receiver wake is passed to
+    wake_and_select_input and only the TV is verified (the TV wakes a
+    receiver on its ARC port itself)."""
+    from joystick_notify import daemon as daemon_module
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    wake_kwargs = []
+
+    async def fake_wake_and_select_input(*args, **kwargs):
+        wake_kwargs.append(kwargs)
+        return None
+
+    verify_calls = []
+
+    async def fake_wake_and_verify(adapter, targets, health, **kwargs):
+        verify_calls.append(targets)
+        return []
+
+    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", _noop)
+    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake_and_select_input)
+    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_wake_and_verify)
+
+    config = JoystickNotifyConfig()
+    config.cec.enabled = True
+    config.cec.adapter = "/dev/cec0"
+    config.cec.standby_targets = [0, 5]
+    config.shortcuts.exit_couch_enabled = False
+    config_path = tmp_path / "config.toml"
+    config_store.save(config, config_path)
+
+    health = Health(path=Path(tmp_path) / "health.json")
+    watcher = ManualExitWatcher(lambda: None, health)
+    hooks = build_hooks(config, health, watcher, config_path)
+
+    await hooks.activate_couch("device-1")
+    await asyncio.sleep(0)
+
+    assert wake_kwargs[0]["wake_targets"] is None
+    assert verify_calls == [[0]]
+
+
+@pytest.mark.asyncio
+async def test_couch_follower_starts_on_entry_and_stops_on_desk(tmp_path, monkeypatch):
+    from joystick_notify import daemon as daemon_module
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    async def fake_wake_and_verify(adapter, targets, health, **kwargs):
+        return []
+
+    events = []
+
+    class FakeFollower:
+        def __init__(self, adapter, phys_addr, reassert, health, *, guard_s=30.0):
+            events.append(("init", adapter, phys_addr, guard_s))
+            self.running = False
+            self.power_on = True
+
+        def start(self):
+            self.running = True
+            events.append(("start",))
+            return True
+
+        def stop(self):
+            self.running = False
+            events.append(("stop",))
+
+        def restart_guard(self):
+            events.append(("guard",))
+
+    for mod, name in [
+        (daemon_module.screen_lock_actions, "activate_couch"),
+        (daemon_module.screen_lock_actions, "activate_desk"),
+        (daemon_module.display_actions, "activate_couch"),
+        (daemon_module.display_actions, "activate_desk"),
+        (daemon_module.audio_actions, "activate_couch"),
+        (daemon_module.audio_actions, "activate_desk"),
+        (daemon_module.notifications_actions, "activate_couch"),
+        (daemon_module.notifications_actions, "activate_desk"),
+        (daemon_module.cec_control, "wake_and_select_input"),
+        (daemon_module.cec_control, "standby_and_verify"),
+    ]:
+        monkeypatch.setattr(mod, name, _noop)
+    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_wake_and_verify)
+    monkeypatch.setattr(daemon_module.cec_follower, "CecFollower", FakeFollower)
+
+    config = JoystickNotifyConfig()
+    config.cec.enabled = True
+    config.cec.adapter = "/dev/cec0"
+    config.cec.active_source_phys_addr = "1.0.0.0"
+    config.shortcuts.exit_couch_enabled = False
+    config_path = tmp_path / "config.toml"
+    config_store.save(config, config_path)
+
+    health = Health(path=Path(tmp_path) / "health.json")
+    watcher = ManualExitWatcher(lambda: None, health)
+    hooks = build_hooks(config, health, watcher, config_path)
+
+    await hooks.activate_couch("device-1")
+    assert events[:2] == [("init", "/dev/cec0", "1.0.0.0", 30.0), ("start",)]
+    await hooks.activate_desk()
+    assert events[-1] == ("stop",)
 
 
 @pytest.mark.asyncio
