@@ -73,14 +73,15 @@ async def wake_non_tv_targets(adapter: str | None, phys_addr: str, targets: list
     Mirrors standby_and_verify()'s already-configurable `targets` list
     (config.cec.standby_targets) so the same wizard-populated topology
     drives both directions instead of wake staying TV-only forever.
+
+    Sent even when the receiver is already on: the same request also
+    switches the receiver to the TV/ARC input (system audio mode). Without
+    it a receiver left on another input stays silent (2026-12-04).
     """
     args = _adapter_args(adapter)
     for target in targets:
         if target == 0:
             continue  # TV already handled by image_view_on()
-        if await power_status(adapter, target) == "on":
-            logger.info("cec: logical addr %d already on, no wake sent", target)
-            continue
         await _run(["cec-ctl", *args, "--to", str(target), "--system-audio-mode-request", f"phys-addr={phys_addr}"])
 
 
