@@ -381,6 +381,71 @@ async def test_activate_couch_spawns_wake_verify_task_that_updates_health(tmp_pa
     assert health.get("cec").reason == "wake confirmed for all targets"
 
 
+@pytest.fixture(autouse=True)
+def _no_real_cec_power_query(monkeypatch):
+    """activate_couch() asks the TV for its power status. Keep every test
+    off a real CEC bus; tests that need a state patch it again."""
+    from joystick_notify import daemon as daemon_module
+
+    async def unknown(adapter, logical_addr):
+        return "unknown"
+
+    monkeypatch.setattr(daemon_module.cec_control, "power_status", unknown)
+
+
+def _order_hooks(tmp_path, monkeypatch, tv_state):
+    from joystick_notify import daemon as daemon_module
+
+    order = []
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    async def fake_power_status(adapter, logical_addr):
+        return tv_state
+
+    async def fake_display(config, health, **kwargs):
+        order.append(("display", kwargs.get("settle_s", 5.0)))
+
+    async def fake_wake(*args, **kwargs):
+        order.append(("cec",))
+        return None
+
+    async def fake_verify(adapter, targets, health, **kwargs):
+        return []
+
+    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", fake_display)
+    monkeypatch.setattr(daemon_module.cec_control, "power_status", fake_power_status)
+    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake)
+    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_verify)
+
+    config = JoystickNotifyConfig()
+    config.cec.enabled = True
+    config.cec.adapter = "/dev/cec0"
+    config.shortcuts.exit_couch_enabled = False
+    config_path = tmp_path / "config.toml"
+    config_store.save(config, config_path)
+    health = Health(path=Path(tmp_path) / "health.json")
+    hooks = build_hooks(config, health, ManualExitWatcher(lambda: None, health), config_path)
+    return hooks, order
+
+
+@pytest.mark.asyncio
+async def test_activate_couch_turns_display_on_before_input_switch_when_tv_on(tmp_path, monkeypatch):
+    hooks, order = _order_hooks(tmp_path, monkeypatch, "on")
+    await hooks.activate_couch("device-1")
+    assert order == [("display", 0.0), ("cec",)]
+
+
+@pytest.mark.asyncio
+async def test_activate_couch_wakes_tv_before_display_when_tv_off(tmp_path, monkeypatch):
+    hooks, order = _order_hooks(tmp_path, monkeypatch, "standby")
+    await hooks.activate_couch("device-1")
+    assert order == [("cec",), ("display", 5.0)]
+
+
 @pytest.mark.asyncio
 async def test_couch_follower_starts_on_entry_and_stops_on_desk(tmp_path, monkeypatch):
     from joystick_notify import daemon as daemon_module
