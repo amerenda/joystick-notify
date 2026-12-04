@@ -13,9 +13,14 @@ session and:
 - answers <Give Device Power Status> with "on", or "standby" while the
   couch session is idle (`power_on = False`);
 - in the guard window after start (or after `restart_guard()`), answers an
-  <Active Source> from another physical address by running `reassert()`
-  (the daemon sends this PC's <Set Stream Path> + <Active Source>), at most
-  once every REASSERT_MIN_INTERVAL_S.
+  <Active Source> from another physical address, or a <Routing Change> /
+  <Routing Information> to a device behind a switch (an address like
+  3.1.0.0), by running `reassert()` (the daemon sends this PC's <Set Stream
+  Path> + <Active Source> and the receiver's <System Audio Mode Request>),
+  at most once every REASSERT_MIN_INTERVAL_S. A receiver that came back on
+  routed to its media input (3.1.0.0) this way (2026-12-04). Routing to a
+  top-level address (3.0.0.0: the receiver's own TV/ARC input) is left
+  alone, so the receiver's answer to our request does not loop.
 It leaves all other messages alone.
 """
 from __future__ import annotations
@@ -58,6 +63,8 @@ CEC_S_MODE = _ioc(_IOC_WRITE, 9, 4)
 CEC_MODE_INITIATOR = 0x1
 CEC_MODE_FOLLOWER = 0x1 << 4
 
+CEC_MSG_ROUTING_CHANGE = 0x80
+CEC_MSG_ROUTING_INFORMATION = 0x81
 CEC_MSG_ACTIVE_SOURCE = 0x82
 CEC_MSG_GIVE_DEVICE_POWER_STATUS = 0x8F
 CEC_MSG_REPORT_POWER_STATUS = 0x90
@@ -89,6 +96,11 @@ def format_phys_addr(hi: int, lo: int) -> str:
     return f"{hi >> 4}.{hi & 0xF}.{lo >> 4}.{lo & 0xF}"
 
 
+def _behind_switch(hi: int) -> bool:
+    """True for an address below a first-level device (x.y.0.0, y != 0)."""
+    return (hi & 0xF) != 0
+
+
 @dataclass
 class Decision:
     reply: bytes | None = None
@@ -106,10 +118,21 @@ def decide(msg: bytes, *, own_phys_addr: str, power_on: bool, guard_active: bool
     if opcode == CEC_MSG_GIVE_DEVICE_POWER_STATUS and destination != BROADCAST:
         state = POWER_ON if power_on else POWER_STANDBY
         return Decision(reply=bytes([(destination << 4) | initiator, CEC_MSG_REPORT_POWER_STATUS, state]))
-    if opcode == CEC_MSG_ACTIVE_SOURCE and len(msg) >= 4 and guard_active:
+    if not guard_active:
+        return Decision()
+    if opcode == CEC_MSG_ACTIVE_SOURCE and len(msg) >= 4:
         other = format_phys_addr(msg[2], msg[3])
         if other != own_phys_addr:
             return Decision(reassert=True, other_phys_addr=other)
+    if opcode == CEC_MSG_ROUTING_INFORMATION and len(msg) >= 4:
+        target = (msg[2], msg[3])
+    elif opcode == CEC_MSG_ROUTING_CHANGE and len(msg) >= 6:
+        target = (msg[4], msg[5])
+    else:
+        return Decision()
+    other = format_phys_addr(*target)
+    if other != own_phys_addr and _behind_switch(target[0]):
+        return Decision(reassert=True, other_phys_addr=other)
     return Decision()
 
 
@@ -210,7 +233,7 @@ class CecFollower:
                 return
             self._last_reassert = now
             logger.info(
-                "cec: active source taken by %s, re-asserting %s", decision.other_phys_addr, self.phys_addr
+                "cec: input moved to %s, re-asserting %s", decision.other_phys_addr, self.phys_addr
             )
             task = asyncio.get_running_loop().create_task(self._reassert())
             self._tasks.add(task)
