@@ -105,3 +105,27 @@ def test_start_fails_cleanly_without_adapter(tmp_path):
     asyncio.run(run())
     status = health.get(cec_follower.HEALTH_COMPONENT)
     assert status is not None and status.status == Status.FAILED
+
+
+def test_receiver_routing_to_media_input_triggers_reassert():
+    # Receiver (5) reports its route to 3.1.0.0 (Shield on its input 1).
+    d = decide(b"\x5f\x81\x31\x00", own_phys_addr="1.0.0.0", power_on=True, guard_active=True)
+    assert d.reassert
+    assert d.other_phys_addr == "3.1.0.0"
+
+
+def test_routing_change_to_device_behind_switch_triggers_reassert():
+    d = decide(b"\x0f\x80\x10\x00\x31\x00", own_phys_addr="1.0.0.0", power_on=True, guard_active=True)
+    assert d.reassert
+    assert d.other_phys_addr == "3.1.0.0"
+
+
+def test_routing_to_top_level_address_is_left_alone():
+    # 3.0.0.0 is the receiver's own TV/ARC input: our request's result.
+    d = decide(b"\x5f\x81\x30\x00", own_phys_addr="1.0.0.0", power_on=True, guard_active=True)
+    assert not d.reassert
+
+
+def test_routing_outside_guard_window_is_left_alone():
+    d = decide(b"\x5f\x81\x31\x00", own_phys_addr="1.0.0.0", power_on=True, guard_active=False)
+    assert not d.reassert
