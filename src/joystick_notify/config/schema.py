@@ -63,6 +63,16 @@ class CecConfig:
     # TV never actually turned on).
     wake_verify_attempts: int = 5
     wake_verify_delay_s: float = 2.0
+    # Couch entry wakes only the TV. A receiver on the TV's ARC port is
+    # woken by the TV itself. A <System Audio Mode Request> from this PC
+    # made the receiver route to its own selected input (a media player),
+    # which then woke and took the TV input (CEC monitor, 2026-12-04).
+    # Set true only when the receiver is in this PC's video path.
+    wake_non_tv_targets: bool = False
+    # Seconds after couch entry in which an <Active Source> from another
+    # device is answered with this PC's own <Active Source> again
+    # (actions/cec_follower.py). 0 turns the guard off.
+    active_source_guard_s: float = 30.0
 
 
 @dataclass
