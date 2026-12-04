@@ -445,7 +445,10 @@ def test_wake_and_select_input_wakes_tv_in_standby(tmp_path):
         cec_control._run = orig_run
 
 
-def test_wake_non_tv_targets_skips_receiver_already_on():
+def test_wake_non_tv_targets_selects_arc_input_on_receiver_already_on():
+    # The request is also the receiver's input switch to TV/ARC: with it
+    # skipped for a receiver that was already on, the receiver stayed on
+    # its media input with no sound (2026-12-04).
     from joystick_notify.actions import cec_control
 
     calls = []
@@ -453,17 +456,16 @@ def test_wake_non_tv_targets_skips_receiver_already_on():
     cec_control._run = _fake_run_with_power({"5": "on"}, calls)
     try:
         asyncio.run(cec_control.wake_non_tv_targets(None, "1.0.0.0", [0, 5]))
-        assert not any("--system-audio-mode-request" in c for c in calls)
+        sysaud = [c for c in calls if "--system-audio-mode-request" in c]
+        assert len(sysaud) == 1 and "phys-addr=1.0.0.0" in sysaud[0]
     finally:
         cec_control._run = orig_run
 
 
-def test_cec_config_defaults_wake_tv_only_and_guard_active_source():
+def test_cec_config_default_active_source_guard():
     from joystick_notify.config.schema import CecConfig
 
-    cec = CecConfig()
-    assert cec.wake_non_tv_targets is False
-    assert cec.active_source_guard_s == 30.0
+    assert CecConfig().active_source_guard_s == 30.0
 
 
 def test_wake_and_verify_returns_empty_when_confirmed(tmp_path):
