@@ -19,6 +19,7 @@ from typing import Callable
 
 from .actions import audio as audio_actions
 from .actions import cec_control
+from .actions import cec_follower
 from .actions import display as display_actions
 from .actions import hooks as hooks_actions
 from .actions import launchers
@@ -124,6 +125,8 @@ class CouchSessionResources:
         self.manual_exit_watcher = manual_exit_watcher
         self.cec_retry_task: asyncio.Task | None = None
         self.cec_wake_verify_task: asyncio.Task | None = None
+        # Couch-scoped kernel CEC follower (actions/cec_follower.py).
+        self.cec_follower: cec_follower.CecFollower | None = None
         self.screen_lock_cookie: str | None = None
         # The screen was locked when couch mode started: activate_desk()
         # locks it again so exiting never leaves the desk unlocked.
@@ -169,6 +172,34 @@ def build_hooks(
         found = await cec_discover.ensure_adapter(health)
         return cec.adapter or found
 
+    def _wake_targets(cec: CecConfig) -> list[int] | None:
+        # Non-TV targets (the receiver) get a wake only when configured:
+        # see CecConfig.wake_non_tv_targets.
+        return cec.standby_targets if cec.wake_non_tv_targets else None
+
+    def _verify_targets(cec: CecConfig) -> list[int]:
+        return cec.standby_targets if cec.wake_non_tv_targets else [0]
+
+    def _stop_follower() -> None:
+        if resources.cec_follower is not None:
+            resources.cec_follower.stop()
+            resources.cec_follower = None
+
+    def _start_follower(adapter: str, cec: CecConfig) -> None:
+        _stop_follower()
+        phys_addr = cec.active_source_phys_addr
+        if not phys_addr:
+            return
+
+        async def _reassert() -> None:
+            await cec_control.set_stream_path_and_active_source(adapter, phys_addr)
+
+        follower = cec_follower.CecFollower(
+            adapter, phys_addr, _reassert, health, guard_s=cec.active_source_guard_s
+        )
+        if follower.start():
+            resources.cec_follower = follower
+
     def _spawn_wake_verify(adapter: str, cec: CecConfig) -> None:
         # Runs concurrently with display/audio/launch, never blocking them
         # -- CEC wake confirmation can take up to
@@ -182,7 +213,7 @@ def build_hooks(
         async def _verify() -> None:
             unconfirmed = await cec_control.wake_and_verify(
                 adapter,
-                cec.standby_targets,
+                _verify_targets(cec),
                 health,
                 attempts=cec.wake_verify_attempts,
                 delay_s=cec.wake_verify_delay_s,
@@ -219,9 +250,10 @@ def build_hooks(
                     wake_delay_s=cec.wake_delay_s,
                     retries=cec.active_source_retries,
                     retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=cec.standby_targets,
+                    wake_targets=_wake_targets(cec),
                 )
                 health.ok("cec", "wake + active-source sent")
+                _start_follower(adapter, cec)
                 _spawn_wake_verify(adapter, cec)
         await display_actions.activate_couch(_current_display(), health)
         await audio_actions.activate_couch(_current_audio(), health)
@@ -230,6 +262,7 @@ def build_hooks(
 
     async def activate_desk() -> None:
         await resources.manual_exit_watcher.stop()
+        _stop_follower()
         if resources.cec_retry_task is not None:
             resources.cec_retry_task.cancel()
             resources.cec_retry_task = None
@@ -323,6 +356,8 @@ def build_hooks(
         # still blanks the picture. Fresh from disk like _current_cec().
         if not config_store.load(config_path).screen_lock.enabled:
             await screen_lock_actions.activate_screensaver(health)
+        if resources.cec_follower is not None:
+            resources.cec_follower.power_on = False
         cec = _current_cec()
         if cec.enabled and cec.power_off_on_teardown:
             adapter = await _cec_adapter(cec)
@@ -362,8 +397,13 @@ def build_hooks(
                     wake_delay_s=cec.wake_delay_s,
                     retries=cec.active_source_retries,
                     retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=cec.standby_targets,
+                    wake_targets=_wake_targets(cec),
                 )
+                if resources.cec_follower is not None and resources.cec_follower.running:
+                    resources.cec_follower.power_on = True
+                    resources.cec_follower.restart_guard()
+                else:
+                    _start_follower(adapter, cec)
                 _spawn_wake_verify(adapter, cec)
         await screen_lock_actions.deactivate_screensaver(health)
 
