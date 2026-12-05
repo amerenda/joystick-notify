@@ -284,14 +284,18 @@ async def activate_desk(config: DisplayConfig, health: Health) -> None:
         health.failed("display", f"failed to switch to desk output {config.desk_port}")
 
 
-async def activate_couch(config: DisplayConfig, health: Health) -> None:
+async def activate_couch(config: DisplayConfig, health: Health, *, settle_s: float = 5.0) -> None:
     """Raises ActivationError if the couch output never comes up — the
     caller (state_machine) catches this and falls back to desk mode rather
     than leaving the system half-switched, matching v1's explicit
     "Returning to desk mode" behavior in display-control.sh.
+
+    `settle_s` is the wait for a display that was just woken by CEC; the
+    daemon passes 0 when the TV was already on.
     """
-    logger.info("display: waiting 5s for receiver to respond after CEC wake...")
-    await asyncio.sleep(5)
+    if settle_s > 0:
+        logger.info("display: waiting %.0fs for receiver to respond after CEC wake...", settle_s)
+        await asyncio.sleep(settle_s)
     await trigger_connector_rescan(config.couch_port)
 
     max_attempts, retry_delay_s = 15, 2.0

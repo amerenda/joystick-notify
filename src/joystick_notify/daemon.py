@@ -19,6 +19,7 @@ from typing import Callable
 
 from .actions import audio as audio_actions
 from .actions import cec_control
+from .actions import cec_follower
 from .actions import display as display_actions
 from .actions import hooks as hooks_actions
 from .actions import launchers
@@ -124,6 +125,8 @@ class CouchSessionResources:
         self.manual_exit_watcher = manual_exit_watcher
         self.cec_retry_task: asyncio.Task | None = None
         self.cec_wake_verify_task: asyncio.Task | None = None
+        # Couch-scoped kernel CEC follower (actions/cec_follower.py).
+        self.cec_follower: cec_follower.CecFollower | None = None
         self.screen_lock_cookie: str | None = None
         # The screen was locked when couch mode started: activate_desk()
         # locks it again so exiting never leaves the desk unlocked.
@@ -169,6 +172,28 @@ def build_hooks(
         found = await cec_discover.ensure_adapter(health)
         return cec.adapter or found
 
+    def _stop_follower() -> None:
+        if resources.cec_follower is not None:
+            resources.cec_follower.stop()
+            resources.cec_follower = None
+
+    def _start_follower(adapter: str, cec: CecConfig) -> None:
+        _stop_follower()
+        phys_addr = cec.active_source_phys_addr
+        if not phys_addr:
+            return
+
+        async def _reassert() -> None:
+            await cec_control.set_stream_path_and_active_source(adapter, phys_addr)
+            # Puts the receiver back on the TV/ARC input as well.
+            await cec_control.wake_non_tv_targets(adapter, phys_addr, cec.standby_targets)
+
+        follower = cec_follower.CecFollower(
+            adapter, phys_addr, _reassert, health, guard_s=cec.active_source_guard_s
+        )
+        if follower.start():
+            resources.cec_follower = follower
+
     def _spawn_wake_verify(adapter: str, cec: CecConfig) -> None:
         # Runs concurrently with display/audio/launch, never blocking them
         # -- CEC wake confirmation can take up to
@@ -207,29 +232,41 @@ def build_hooks(
         resources.screen_lock_cookie =await screen_lock_actions.activate_couch(config.screen_lock, health)
         resources.notifications_cookie = await notifications_actions.activate_couch(config.notifications, health)
         cec = _current_cec()
+        adapter = None
+        tv_on = False
         if cec.enabled:
             adapter = await _cec_adapter(cec)
             if adapter is None:
                 health.failed("cec", "CEC enabled but no adapter found at activation time")
             else:
-                resources.cec_retry_task = await cec_control.wake_and_select_input(
-                    adapter,
-                    cec.active_source_phys_addr or None,
-                    health,
-                    wake_delay_s=cec.wake_delay_s,
-                    retries=cec.active_source_retries,
-                    retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=cec.standby_targets,
-                )
-                health.ok("cec", "wake + active-source sent")
-                _spawn_wake_verify(adapter, cec)
-        await display_actions.activate_couch(_current_display(), health)
+                tv_on = await cec_control.power_status(adapter, 0) == "on"
+        if tv_on:
+            # TV already on: give its HDMI input a signal BEFORE switching
+            # to it. Switching first left the TV on an input with no signal
+            # for ~5s, and the TV went to <Standby> (CEC monitor 2026-12-04).
+            await display_actions.activate_couch(_current_display(), health, settle_s=0.0)
+        if adapter is not None:
+            resources.cec_retry_task = await cec_control.wake_and_select_input(
+                adapter,
+                cec.active_source_phys_addr or None,
+                health,
+                wake_delay_s=cec.wake_delay_s,
+                retries=cec.active_source_retries,
+                retry_delay_s=cec.active_source_retry_delay_s,
+                wake_targets=cec.standby_targets,
+            )
+            health.ok("cec", "wake + active-source sent")
+            _start_follower(adapter, cec)
+            _spawn_wake_verify(adapter, cec)
+        if not tv_on:
+            await display_actions.activate_couch(_current_display(), health)
         await audio_actions.activate_couch(_current_audio(), health)
         if config.shortcuts.exit_couch_enabled:
             await resources.manual_exit_watcher.start(device_id)
 
     async def activate_desk() -> None:
         await resources.manual_exit_watcher.stop()
+        _stop_follower()
         if resources.cec_retry_task is not None:
             resources.cec_retry_task.cancel()
             resources.cec_retry_task = None
@@ -323,6 +360,8 @@ def build_hooks(
         # still blanks the picture. Fresh from disk like _current_cec().
         if not config_store.load(config_path).screen_lock.enabled:
             await screen_lock_actions.activate_screensaver(health)
+        if resources.cec_follower is not None:
+            resources.cec_follower.power_on = False
         cec = _current_cec()
         if cec.enabled and cec.power_off_on_teardown:
             adapter = await _cec_adapter(cec)
@@ -364,6 +403,11 @@ def build_hooks(
                     retry_delay_s=cec.active_source_retry_delay_s,
                     wake_targets=cec.standby_targets,
                 )
+                if resources.cec_follower is not None and resources.cec_follower.running:
+                    resources.cec_follower.power_on = True
+                    resources.cec_follower.restart_guard()
+                else:
+                    _start_follower(adapter, cec)
                 _spawn_wake_verify(adapter, cec)
         await screen_lock_actions.deactivate_screensaver(health)
 

@@ -73,6 +73,10 @@ async def wake_non_tv_targets(adapter: str | None, phys_addr: str, targets: list
     Mirrors standby_and_verify()'s already-configurable `targets` list
     (config.cec.standby_targets) so the same wizard-populated topology
     drives both directions instead of wake staying TV-only forever.
+
+    Sent even when the receiver is already on: the same request also
+    switches the receiver to the TV/ARC input (system audio mode). Without
+    it a receiver left on another input stays silent (2026-12-04).
     """
     args = _adapter_args(adapter)
     for target in targets:
@@ -98,10 +102,17 @@ async def wake_and_select_input(
     teardown — see state_machine.py's `_transition()`, which cancels the
     "owner_watch" task on every transition; daemon.py wires this the same
     way for the CEC retry task specifically.
+
+    A TV that already reports power "on" gets no <Image View On>: couch
+    entry then only switches the input (no off/on cycle, no wake of
+    devices that are already up).
     """
-    await image_view_on(adapter)
-    if wake_delay_s > 0:
-        await asyncio.sleep(wake_delay_s)
+    if await power_status(adapter, 0) == "on":
+        logger.info("cec: TV already on, input switch only")
+    else:
+        await image_view_on(adapter)
+        if wake_delay_s > 0:
+            await asyncio.sleep(wake_delay_s)
     if not phys_addr:
         logger.info("cec: input switch skipped (no physical address configured)")
         return None

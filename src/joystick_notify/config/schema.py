@@ -63,6 +63,10 @@ class CecConfig:
     # TV never actually turned on).
     wake_verify_attempts: int = 5
     wake_verify_delay_s: float = 2.0
+    # Seconds after couch entry in which an <Active Source> from another
+    # device is answered with this PC's own <Active Source> again
+    # (actions/cec_follower.py). 0 turns the guard off.
+    active_source_guard_s: float = 30.0
 
 
 @dataclass
