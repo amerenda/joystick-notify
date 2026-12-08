@@ -382,6 +382,26 @@ async def test_activate_couch_spawns_wake_verify_task_that_updates_health(tmp_pa
 
 
 @pytest.fixture(autouse=True)
+def _no_real_layout_guard(monkeypatch):
+    """activate_couch() starts a udev-backed layout guard. Replace it with a
+    no-op so no test listens to real DRM events or runs kscreen-doctor;
+    tests that check the guard patch it again."""
+    from joystick_notify import daemon as daemon_module
+
+    class _Noop:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def start(self):
+            return False
+
+        def stop(self):
+            pass
+
+    monkeypatch.setattr(daemon_module.layout_guard, "LayoutGuard", _Noop)
+
+
+@pytest.fixture(autouse=True)
 def _no_real_cec_power_query(monkeypatch):
     """activate_couch() asks the TV for its power status. Keep every test
     off a real CEC bus; tests that need a state patch it again."""
@@ -444,6 +464,53 @@ async def test_activate_couch_wakes_tv_before_display_when_tv_off(tmp_path, monk
     hooks, order = _order_hooks(tmp_path, monkeypatch, "standby")
     await hooks.activate_couch("device-1")
     assert order == [("cec",), ("display", 5.0)]
+
+
+@pytest.mark.asyncio
+async def test_layout_guard_starts_in_couch_and_stops_on_desk(tmp_path, monkeypatch):
+    from joystick_notify import daemon as daemon_module
+
+    async def _noop(*args, **kwargs):
+        return None
+
+    events = []
+
+    class FakeGuard:
+        def __init__(self, enforce, **kwargs):
+            events.append("init")
+
+        def start(self):
+            events.append("start")
+            return True
+
+        def stop(self):
+            events.append("stop")
+
+    for mod, name in [
+        (daemon_module.screen_lock_actions, "activate_couch"),
+        (daemon_module.screen_lock_actions, "activate_desk"),
+        (daemon_module.display_actions, "activate_couch"),
+        (daemon_module.display_actions, "activate_desk"),
+        (daemon_module.audio_actions, "activate_couch"),
+        (daemon_module.audio_actions, "activate_desk"),
+        (daemon_module.notifications_actions, "activate_couch"),
+        (daemon_module.notifications_actions, "activate_desk"),
+    ]:
+        monkeypatch.setattr(mod, name, _noop)
+    monkeypatch.setattr(daemon_module.layout_guard, "LayoutGuard", FakeGuard)
+
+    config = JoystickNotifyConfig()
+    config.cec.enabled = False
+    config.shortcuts.exit_couch_enabled = False
+    config_path = tmp_path / "config.toml"
+    config_store.save(config, config_path)
+    health = Health(path=Path(tmp_path) / "health.json")
+    hooks = build_hooks(config, health, ManualExitWatcher(lambda: None, health), config_path)
+
+    await hooks.activate_couch("device-1")
+    assert events == ["init", "start"]
+    await hooks.activate_desk()
+    assert events[-1] == "stop"
 
 
 @pytest.mark.asyncio

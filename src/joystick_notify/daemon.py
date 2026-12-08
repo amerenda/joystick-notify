@@ -23,6 +23,7 @@ from .actions import cec_follower
 from .actions import display as display_actions
 from .actions import hooks as hooks_actions
 from .actions import launchers
+from .actions import layout_guard
 from .actions import notifications as notifications_actions
 from .actions import screen_lock as screen_lock_actions
 from .activity_gate import ActivityGate
@@ -127,6 +128,8 @@ class CouchSessionResources:
         self.cec_wake_verify_task: asyncio.Task | None = None
         # Couch-scoped kernel CEC follower (actions/cec_follower.py).
         self.cec_follower: cec_follower.CecFollower | None = None
+        # Couch-scoped screen layout guard (actions/layout_guard.py).
+        self.layout_guard: layout_guard.LayoutGuard | None = None
         self.screen_lock_cookie: str | None = None
         # The screen was locked when couch mode started: activate_desk()
         # locks it again so exiting never leaves the desk unlocked.
@@ -171,6 +174,21 @@ def build_hooks(
         # repaired on the one install that sets cec.adapter.
         found = await cec_discover.ensure_adapter(health)
         return cec.adapter or found
+
+    def _stop_layout_guard() -> None:
+        if resources.layout_guard is not None:
+            resources.layout_guard.stop()
+            resources.layout_guard = None
+
+    def _start_layout_guard() -> None:
+        _stop_layout_guard()
+
+        async def _enforce() -> None:
+            await display_actions.enforce_couch_layout(_current_display(), health)
+
+        guard = layout_guard.LayoutGuard(_enforce)
+        if guard.start():
+            resources.layout_guard = guard
 
     def _stop_follower() -> None:
         if resources.cec_follower is not None:
@@ -260,12 +278,14 @@ def build_hooks(
             _spawn_wake_verify(adapter, cec)
         if not tv_on:
             await display_actions.activate_couch(_current_display(), health)
+        _start_layout_guard()
         await audio_actions.activate_couch(_current_audio(), health)
         if config.shortcuts.exit_couch_enabled:
             await resources.manual_exit_watcher.start(device_id)
 
     async def activate_desk() -> None:
         await resources.manual_exit_watcher.stop()
+        _stop_layout_guard()
         _stop_follower()
         if resources.cec_retry_task is not None:
             resources.cec_retry_task.cancel()
