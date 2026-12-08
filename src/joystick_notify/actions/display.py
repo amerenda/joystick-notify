@@ -250,6 +250,67 @@ async def _apply_and_verify(enable_port: str, mode: str, disable_port: str, *, m
     return False
 
 
+def couch_layout_drift(kscreen_json: dict, couch_port: str) -> list[str] | None:
+    """Outputs to disable so `couch_port` is the only, primary screen.
+
+    Returns None when nothing needs to change, or when the couch output is
+    not connected (TV off: nothing to restore to). Otherwise returns the
+    other enabled outputs (possibly empty, when only the couch output
+    itself is off or not primary). "Primary" counts only among enabled
+    outputs: KDE keeps a stale priority 1 on disabled ones.
+    """
+    couch = None
+    others = []
+    for o in kscreen_json.get("outputs", []):
+        if o.get("name") == couch_port:
+            couch = o
+        elif o.get("enabled"):
+            others.append(o.get("name", ""))
+    if couch is None or not couch.get("connected", False):
+        return None
+    if couch.get("enabled") and couch.get("priority") == 1 and not others:
+        return None
+    return others
+
+
+async def enforce_couch_layout(config: DisplayConfig, health: Health) -> bool:
+    """Puts the couch layout back when something outside joystick-notify
+    changed it during couch mode: the couch output enabled, primary, at
+    the couch mode and 0,0, every other output disabled. Returns True when
+    it ran kscreen-doctor.
+
+    Found live 2026-12-07: TV Game Mode changed the TV's EDID, KDE saw a
+    new monitor and enabled every output (desk monitor, the CEC link,
+    the TV), and the running game left the TV. "Connected" comes from
+    kscreen-doctor, not from sysfs `status`: that read can reprobe the
+    connector and blank the TV.
+    """
+    kjson = await get_kscreen_json()
+    if kjson is None:
+        return False
+    extra = couch_layout_drift(kjson, config.couch_port)
+    if extra is None:
+        return False
+    logger.warning(
+        "display: couch layout changed outside joystick-notify (other outputs on: %s), restoring %s",
+        ", ".join(extra) or "none", config.couch_port,
+    )
+    cmd = [
+        "kscreen-doctor",
+        f"output.{config.couch_port}.enable",
+        f"output.{config.couch_port}.priority.1",
+        f"output.{config.couch_port}.mode.{config.couch_mode}",
+        f"output.{config.couch_port}.position.0,0",
+        *[f"output.{name}.disable" for name in extra if name],
+    ]
+    rc, out = await _run(cmd)
+    if rc == 0:
+        health.ok("display", f"couch layout restored on {config.couch_port}")
+    else:
+        health.failed("display", "couch layout restore failed", out[:300])
+    return True
+
+
 async def detect_active_mode(config: DisplayConfig) -> Mode | str | None:
     """Startup reconciliation helper (see
     state_machine.StateMachine.reconcile_startup_mode): reads live
