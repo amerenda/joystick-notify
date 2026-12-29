@@ -617,13 +617,29 @@ class HidrawLivenessWatcher:
         for _ in range(MAX_REPORTS_PER_WAKEUP):
             try:
                 data = os.read(fd, 4096)
-            except OSError:  # BlockingIOError: drained
+            except (BlockingIOError, InterruptedError):  # drained
+                return
+            except OSError as e:
+                self._drop_node(fd, device_id, path, str(e))
                 return
             if not data:
+                self._drop_node(fd, device_id, path, "end of file")
                 return
             self._handle_report(device_id, device_class, data)
             if self._over_flood_threshold(fd, device_id, device_class, path):
                 return
+
+    def _drop_node(self, fd: int, device_id: str, path: str, reason: str) -> None:
+        """The device behind this fd is gone. Close it now: the selector
+        reports a dead node as readable without end (one full CPU core), and
+        a replug that gets the same /dev/hidrawN would look "already open"
+        to _rescan(), so the new device was never read."""
+        logger.info("devices[%s]: hidraw node %s is gone (%s), closing it", device_id, path, reason)
+        self._safe_remove_reader(asyncio.get_event_loop(), fd)
+        self._fds.pop(fd, None)
+        self._read_window_start.pop(fd, None)
+        self._read_window_count.pop(fd, None)
+        self._flood_trips.pop(fd, None)
 
     def _handle_report(self, device_id: str, device_class: str, data: bytes) -> None:
         if _is_status_only_report(data, device_class):
