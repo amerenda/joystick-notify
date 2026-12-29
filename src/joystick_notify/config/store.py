@@ -4,6 +4,7 @@ module only (no parallel env-var pile like v1's config-env.sh).
 """
 from __future__ import annotations
 
+import logging
 import os
 import tempfile
 import tomllib
@@ -31,6 +32,9 @@ from .schema import (
 )
 
 
+logger = logging.getLogger(__name__)
+
+
 def default_config_dir() -> Path:
     xdg_config = os.environ.get("XDG_CONFIG_HOME")
     base = Path(xdg_config) if xdg_config else Path.home() / ".config"
@@ -48,6 +52,25 @@ def load(path: Path | None = None) -> JoystickNotifyConfig:
     with open(path, "rb") as f:
         raw = tomllib.load(f)
     return _from_dict(raw)
+
+
+_last_good: dict[Path, JoystickNotifyConfig] = {}
+
+
+def load_or_last_good(path: Path | None = None) -> JoystickNotifyConfig:
+    """load() for the running daemon: a config.toml that can't be read (a
+    typo in a hand edit) gives the last configuration that could, so a
+    session can always end. Raises only when there is none yet."""
+    path = path or default_config_path()
+    try:
+        config = load(path)
+    except (OSError, ValueError, TypeError, AttributeError) as e:
+        if path not in _last_good:
+            raise
+        logger.error("config: cannot read %s, using the last good configuration: %s", path, e)
+        return _last_good[path]
+    _last_good[path] = config
+    return config
 
 
 def save(config: JoystickNotifyConfig, path: Path | None = None) -> None:
