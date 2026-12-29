@@ -103,7 +103,8 @@ async def test_poststart_skipped_when_couch_activation_fails(tmp_path):
     sm = _sm(tmp_path, order, fail_couch=True)
     await sm.handle_device_event(DeviceEvent(device_id="d", kind=StableKind.CONNECTED))
     assert sm.mode == Mode.DESK
-    assert order == ["prestart", "activate_couch"]
+    # No launch and no poststart, but the full desk exit undoes the entry.
+    assert order == ["prestart", "activate_couch", "preexit", "activate_desk", "postexit"]
     await sm.aclose()
 
 
