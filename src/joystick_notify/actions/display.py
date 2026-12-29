@@ -376,12 +376,15 @@ async def detect_active_mode(config: DisplayConfig) -> Mode | str | None:
     return MIXED_LAYOUT
 
 
-async def activate_desk(config: DisplayConfig, health: Health) -> None:
+async def activate_desk(config: DisplayConfig, health: Health) -> bool:
+    """Returns False when the desk output did not come up, so the caller can
+    finish the other steps first and then report the exit as incomplete."""
     ok = await _apply_and_verify(config.desk_port, config.desk_mode, config.couch_port, max_attempts=5, retry_delay_s=1.0)
     if ok:
         health.ok("display", f"desk output {config.desk_port} active")
     else:
         health.failed("display", f"failed to switch to desk output {config.desk_port}")
+    return ok
 
 
 async def activate_couch(config: DisplayConfig, health: Health, *, settle_s: float = 5.0) -> None:
