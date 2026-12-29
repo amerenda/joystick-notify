@@ -162,6 +162,11 @@ class StateMachine:
         self._launch_ts: float | None = None
         self._no_controller_since: float | None = None
         self._idle = False
+        # The last desk exit had an error: "Desk" must stay repeatable even
+        # though self.mode already says desk (force_exit_to_desk()).
+        self._desk_incomplete = False
+        # Controllers whose connect waits for a running transition.
+        self._waiting_connects: set[str] = set()
         self._disconnect_grace_s = disconnect_grace_s
         self._launch_startup_grace_s = launch_startup_grace_s
         self._idle_after_s = idle_after_s
@@ -250,7 +255,12 @@ class StateMachine:
                     "forcing hardware back to %s (no session survives a reboot)",
                     detected.value, self.mode.value, self.mode.value,
                 )
-                await self._hooks.activate_desk()
+                try:
+                    await self._hooks.activate_desk()
+                except Exception as e:
+                    # Must not stop the daemon start; Desk can repeat it.
+                    self._desk_incomplete = True
+                    self._report_error("startup", "desk activation", e)
             self._health.ok("state_machine", f"mode={self.mode.value}")
             return
 
@@ -334,9 +344,12 @@ class StateMachine:
         screen-lock ever run — activate_desk() never touches the launched
         process, so this can never stop Steam or the game.
         """
-        if self.mode == Mode.DESK:
+        if self.mode == Mode.DESK and not self._desk_incomplete and not self._lock.locked():
             return
-        await self._transition(Mode.DESK, device_id=self._owner)
+        # With a transition in progress, wait for it and decide then: during
+        # a couch entry self.mode still says desk, and returning here made
+        # the Desk button do nothing.
+        await self._transition(Mode.DESK, device_id=self._owner, retry_incomplete=True)
 
     async def force_enter_couch(self) -> None:
         """Manual override for the wizard/API "switch to couch" action: the
@@ -371,7 +384,18 @@ class StateMachine:
             await self._on_disconnect(event.device_id)
 
     async def _on_connect(self, device_id: str) -> None:
-        self._cancel_task("disconnect_grace")
+        if device_id == self._owner:
+            self._cancel_task("disconnect_grace")
+        # Wait for a transition in progress. During a desk exit self.mode
+        # still says couch, so this connect counted as a reconnect and was
+        # lost: the controller had to be switched off and on again.
+        self._waiting_connects.add(device_id)
+        async with self._lock:
+            pass
+        if device_id not in self._waiting_connects:
+            logger.info("state_machine[%s]: disconnected again before the transition ended, ignoring", device_id)
+            return
+        self._waiting_connects.discard(device_id)
         if self._owner is None:
             self._owner = device_id
             self._owner_is_real_device = True
@@ -406,16 +430,24 @@ class StateMachine:
             # must not run again. Hooks that opened something tied to the
             # old connection's specific device node still need a chance to
             # reopen it against whatever node the reconnect landed on.
-            headline(logger, "state_machine[%s]: reconnected while already in couch mode", device_id)
-            if self._idle:
-                headline(logger, "state_machine[%s]: waking from couch idle (screensaver + TV standby)", device_id)
-                if self._hooks.exit_couch_idle is not None:
-                    await self._hooks.exit_couch_idle()
-                self._idle = False
-            if self._hooks.on_reconnect_while_couch is not None:
-                await self._hooks.on_reconnect_while_couch(device_id)
+            async with self._lock:
+                if self.mode != Mode.COUCH:
+                    return
+                headline(logger, "state_machine[%s]: reconnected while already in couch mode", device_id)
+                if self._idle:
+                    headline(logger, "state_machine[%s]: waking from couch idle (screensaver + TV standby)", device_id)
+                    # The TV standby can still be in progress: stop it first,
+                    # or it turns the TV off after the wake.
+                    await self._stop_task("couch_idle")
+                    if self._hooks.exit_couch_idle is not None:
+                        await self._hooks.exit_couch_idle()
+                    self._idle = False
+                    self._no_controller_since = None
+                if self._hooks.on_reconnect_while_couch is not None:
+                    await self._hooks.on_reconnect_while_couch(device_id)
 
     async def _on_disconnect(self, device_id: str) -> None:
+        self._waiting_connects.discard(device_id)
         if device_id != self._owner:
             logger.debug("state_machine[%s]: disconnected but owner is %s, ignoring", device_id, self._owner)
             return
@@ -491,43 +523,70 @@ class StateMachine:
         except Exception:
             logger.exception("state_machine: %s hooks crashed (transition continues)", phase)
 
-    async def _transition(self, target: Mode, *, device_id: str | None = None, force: bool = False) -> None:
+    def _report_error(self, tag: str, what: str, exc: Exception) -> None:
+        if isinstance(exc, ActivationError):
+            self._health.failed(exc.component, exc.reason, exc.detail)
+            logger.error("state_machine[%s]: %s failed (%s: %s)", tag, what, exc.component, exc.reason)
+        else:
+            self._health.failed("state_machine", f"{what} failed", str(exc))
+            logger.error("state_machine[%s]: %s failed", tag, what, exc_info=exc)
+
+    async def _enter_desk(self, tag: str) -> None:
+        """The full desk exit; the caller holds the lock. Always ends in
+        Mode.DESK with no owner, also after an error: a session that stays
+        in couch with its watchers cancelled can never end by itself."""
+        await self._run_hooks("preexit")
+        self._desk_incomplete = False
+        try:
+            await self._hooks.activate_desk()
+        except Exception as e:
+            self._desk_incomplete = True
+            self._report_error(tag, "desk activation", e)
+        self.mode = Mode.DESK
+        self._owner = None
+        self._owner_is_real_device = False
+        self._launch_ts = None
+        self._no_controller_since = None
+        self._idle = False
+        await self._run_hooks("postexit")
+
+    async def _transition(
+        self, target: Mode, *, device_id: str | None = None, force: bool = False, retry_incomplete: bool = False
+    ) -> None:
         tag = device_id or self._owner or "-"
         async with self._lock:
-            if self.mode == target and not force:
+            if self.mode == target and not force and not (retry_incomplete and self._desk_incomplete):
                 return
             self._cancel_task("owner_watch")
             self._cancel_task("stale_session_recovery")
+            self._cancel_task("couch_idle")
             if target == Mode.COUCH:
                 await self._run_hooks("prestart")
                 try:
                     await self._hooks.activate_couch(self._owner)
-                except ActivationError as e:
-                    self._health.failed(e.component, e.reason, e.detail)
-                    logger.error("state_machine[%s]: couch activation failed (%s: %s), staying in desk", tag, e.component, e.reason)
+                except Exception as e:
+                    # Entry is several steps (unlock, CEC, display, hooks).
+                    # Undo all of them: stopping here left the desk output
+                    # off, the pointer hidden and the auto-lock disabled.
+                    self._report_error(tag, "couch activation", e)
+                    headline(logger, "state_machine[%s]: couch entry failed, returning to desk", tag)
+                    await self._enter_desk(tag)
                     return
                 self.mode = Mode.COUCH
                 self._launch_ts = time.monotonic()
                 self._no_controller_since = None
                 self._idle = False
                 if self._hooks.launch is not None:
-                    await self._hooks.launch()
+                    try:
+                        await self._hooks.launch()
+                    except Exception as e:
+                        # Keep going: without the owner watch below nothing
+                        # would ever end this session.
+                        self._report_error(tag, "launch", e)
                 await self._run_hooks("poststart")
                 self._spawn_task("owner_watch", self._owner_watch_loop())
             else:
-                await self._run_hooks("preexit")
-                try:
-                    await self._hooks.activate_desk()
-                except ActivationError as e:
-                    self._health.failed(e.component, e.reason, e.detail)
-                    logger.error("state_machine[%s]: desk activation failed (%s: %s)", tag, e.component, e.reason)
-                self.mode = Mode.DESK
-                self._owner = None
-                self._owner_is_real_device = False
-                self._launch_ts = None
-                self._no_controller_since = None
-                self._idle = False
-                await self._run_hooks("postexit")
+                await self._enter_desk(tag)
             self._health.ok("state_machine", f"mode={self.mode.value}")
             headline(logger, "state_machine[%s]: transitioned to %s", tag, self.mode.value)
 
@@ -606,9 +665,12 @@ class StateMachine:
                             "state_machine[%s]: owner absent %ss (game still running) -> couch idle (screensaver + TV standby)",
                             owner, self._idle_after_s,
                         )
-                        if self._hooks.enter_couch_idle is not None:
-                            await self._hooks.enter_couch_idle()
+                        # Set before the standby starts, and run it as its
+                        # own task: a reconnect while the TV goes off must
+                        # find the idle state and stop the standby.
                         self._idle = True
+                        if self._hooks.enter_couch_idle is not None:
+                            self._spawn_task("couch_idle", self._hooks.enter_couch_idle())
         except asyncio.CancelledError:
             return
 
@@ -620,6 +682,13 @@ class StateMachine:
         task = self._tasks.pop(name, None)
         if task is not None:
             task.cancel()
+
+    async def _stop_task(self, name: str) -> None:
+        """_cancel_task() that also waits until the task has ended."""
+        task = self._tasks.pop(name, None)
+        if task is not None:
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
 
     async def aclose(self) -> None:
         """Structured teardown: cancel and await every in-flight task
