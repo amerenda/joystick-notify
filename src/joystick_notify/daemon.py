@@ -38,7 +38,7 @@ from .manual_exit import ManualExitWatcher
 from .session_env import ensure_session_environment
 from .shutdown_watcher import ShutdownWatcher
 from .supervisor import supervise
-from .state_machine import ActionHooks, Mode, StateMachine
+from .state_machine import ActionHooks, ActivationError, Mode, StateMachine
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +101,7 @@ async def _forward_to_state_machine(
     buttons all keep working exactly as before). "Stop reacting to the
     controller" is the whole and only meaning of the toggle.
     """
-    if not config_store.load(config_path).auto_switch_enabled:
+    if not config_store.load_or_last_good(config_path).auto_switch_enabled:
         logger.info(
             "daemon: auto-switch disabled, ignoring %s event for %s", event.kind.value, event.device_id
         )
@@ -157,16 +157,16 @@ def build_hooks(
         # disk but had zero effect on the running daemon until it was
         # restarted. One small TOML parse per couch/desk transition is
         # cheap enough not to matter.
-        return config_store.load(config_path).cec
+        return config_store.load_or_last_good(config_path).cec
 
     def _current_display():
         # Same reason as _current_cec(): ports and modes saved in the wizard
         # (e.g. couch_port) must apply on the next transition, not after a
         # daemon restart.
-        return config_store.load(config_path).display
+        return config_store.load_or_last_good(config_path).display
 
     def _current_audio():
-        return config_store.load(config_path).audio
+        return config_store.load_or_last_good(config_path).audio
 
     async def _cec_adapter(cec: CecConfig) -> str | None:
         # Self-heal runs even with an explicit adapter configured: skipping
@@ -284,7 +284,20 @@ def build_hooks(
             await resources.manual_exit_watcher.start(device_id)
 
     async def activate_desk() -> None:
-        await resources.manual_exit_watcher.stop()
+        # Each step runs even when an earlier one fails: a CEC or audio error
+        # must not leave the desk monitor off or the auto-lock disabled. The
+        # first error is raised at the end, so the state machine knows that
+        # the exit is incomplete.
+        errors: list[Exception] = []
+
+        async def step(name: str, coro) -> None:
+            try:
+                await coro
+            except Exception as e:
+                logger.exception("daemon: desk exit step %r failed, continuing", name)
+                errors.append(e)
+
+        await step("manual exit watcher", resources.manual_exit_watcher.stop())
         _stop_layout_guard()
         _stop_follower()
         if resources.cec_retry_task is not None:
@@ -302,11 +315,11 @@ def build_hooks(
         # root cause. Getting rid of it before the desk resolution switch
         # avoids the same race in the other direction.
         if config.on_connect.run or config.on_connect.teardown_command:
-            await launchers.exit_launched(
+            await step("exit launched", launchers.exit_launched(
                 config.on_connect.run,
                 config.on_connect.teardown_command,
                 steam_background=config.on_connect.steam_background,
-            )
+            ))
         # Display/audio/screen-lock FIRST, CEC standby LAST: CEC standby is
         # best-effort and can legitimately take a long time (up to
         # standby_verify_attempts * standby_verify_delay_s *PER TARGET* --
@@ -316,14 +329,27 @@ def build_hooks(
         # user's actual monitor/audio switch hostage behind it. The switch
         # that matters every time should never wait on the part that's
         # allowed to fail.
-        await display_actions.activate_desk(_current_display(), health)
-        await audio_actions.activate_desk(_current_audio(), health)
-        await screen_lock_actions.activate_desk(config.screen_lock, health, resources.screen_lock_cookie)
+        async def desk_display() -> None:
+            if await display_actions.activate_desk(_current_display(), health) is False:
+                raise ActivationError("display", f"desk output {_current_display().desk_port} did not come up")
+
+        async def desk_audio() -> None:
+            await audio_actions.activate_desk(_current_audio(), health)
+
+        await step("display", desk_display())
+        await step("audio", desk_audio())
+        await step(
+            "screen lock",
+            screen_lock_actions.activate_desk(config.screen_lock, health, resources.screen_lock_cookie),
+        )
         resources.screen_lock_cookie = None
         if resources.relock_on_desk:
             resources.relock_on_desk = False
-            await screen_lock_actions.lock(health)
-        await notifications_actions.activate_desk(config.notifications, health, resources.notifications_cookie)
+            await step("relock", screen_lock_actions.lock(health))
+        await step(
+            "notifications",
+            notifications_actions.activate_desk(config.notifications, health, resources.notifications_cookie),
+        )
         resources.notifications_cookie = None
         # After the desk display/audio switch, before the slow best-effort
         # CEC standby: see launchers.start_steam_background().
@@ -332,19 +358,25 @@ def build_hooks(
             and config.on_connect.run == "steam-bigpicture"
             and not config.on_connect.teardown_command
         ):
-            await launchers.start_steam_background()
-        cec = _current_cec()
-        if cec.enabled and cec.power_off_on_teardown:
-            adapter = await _cec_adapter(cec)
-            if adapter is not None:
-                await cec_control.standby_and_verify(
-                    adapter,
-                    cec.standby_targets,
-                    health,
-                    phys_addr=cec.active_source_phys_addr or None,
-                    attempts=cec.standby_verify_attempts,
-                    delay_s=cec.standby_verify_delay_s,
-                )
+            await step("steam background", launchers.start_steam_background())
+
+        async def tv_standby() -> None:
+            cec = _current_cec()
+            if cec.enabled and cec.power_off_on_teardown:
+                adapter = await _cec_adapter(cec)
+                if adapter is not None:
+                    await cec_control.standby_and_verify(
+                        adapter,
+                        cec.standby_targets,
+                        health,
+                        phys_addr=cec.active_source_phys_addr or None,
+                        attempts=cec.standby_verify_attempts,
+                        delay_s=cec.standby_verify_delay_s,
+                    )
+
+        await step("tv standby", tv_standby())
+        if errors:
+            raise errors[0]
 
     async def launch() -> None:
         if config.on_connect.run:
@@ -378,7 +410,7 @@ def build_hooks(
         # Engaging the screensaver locks the screen, which "keep the screen
         # unlocked in couch mode" forbids -- skip it, the TV standby below
         # still blanks the picture. Fresh from disk like _current_cec().
-        if not config_store.load(config_path).screen_lock.enabled:
+        if not config_store.load_or_last_good(config_path).screen_lock.enabled:
             await screen_lock_actions.activate_screensaver(health)
         if resources.cec_follower is not None:
             resources.cec_follower.power_on = False
@@ -435,7 +467,7 @@ def build_hooks(
         # Fresh from disk on every phase (same reasoning as _current_cec):
         # editing hooks in the wizard must apply to the very next
         # transition without a daemon restart.
-        hooks_cfg = config_store.load(config_path).hooks
+        hooks_cfg = config_store.load_or_last_good(config_path).hooks
         commands = getattr(hooks_cfg, phase)
         if commands:
             mode = "couch" if phase in ("prestart", "poststart") else "desk"
@@ -462,7 +494,7 @@ def build_hooks(
 
 
 async def run_daemon(config_path: Path | None = None) -> None:
-    config = config_store.load(config_path)
+    config = config_store.load_or_last_good(config_path)
     health = Health()
     check_startup_health(config, health)
 
@@ -679,7 +711,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.getLogger("joystick_notify").addHandler(EventLogHandler())
 
     config_path = Path(args.config) if args.config else None
-    config = config_store.load(config_path)
+    config = config_store.load_or_last_good(config_path)
 
     if args.doctor:
         return run_doctor(config, Health())
