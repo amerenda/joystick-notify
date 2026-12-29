@@ -86,6 +86,18 @@ def _get_steam_pids(proc_root: str = "/proc") -> set[str]:
     return matched
 
 
+def _is_gamepadui_running(proc_root: str = "/proc") -> bool:
+    """True when the Steam client was started with -gamepadui (Big Picture)."""
+    for pid in _get_steam_pids(proc_root=proc_root):
+        try:
+            with open(os.path.join(proc_root, pid, "cmdline"), "rb") as f:
+                if b"-gamepadui" in f.read().split(b"\0"):
+                    return True
+        except OSError:
+            continue
+    return False
+
+
 def is_process_running(name_patterns: list[str], proc_root: str = "/proc") -> bool:
     return bool(get_matching_pids(name_patterns, proc_root=proc_root))
 
@@ -246,6 +258,8 @@ async def launch_steam_bigpicture() -> None:
     _big_picture_state.launched()
     if _is_steam_running():
         await _shutdown_steam_and_wait()
+        # The wait above can take 120 s: count the window timeout from here.
+        _big_picture_state.launched()
     await _run_detached(["steam", "-gamepadui"])
 
 
@@ -405,6 +419,7 @@ class _BigPictureState:
         self.launched_at: float | None = None
         self.seen = False
         self.misses = 0
+        self.blind = False
 
     def launched(self) -> None:
         self.reset()
@@ -467,9 +482,23 @@ async def _is_big_picture_session_alive() -> bool:
         state.seen = True
         state.misses = 0
         state.launched_at = None
+        state.blind = False
         return True
+    if state.blind:
+        return _is_gamepadui_running()
     if state.launched_at is not None and not state.seen:
         if time.monotonic() - state.launched_at < BIG_PICTURE_APPEAR_TIMEOUT_S:
+            return True
+        if _is_gamepadui_running():
+            # Steam runs in Big Picture mode, only the window can't be found:
+            # an update renamed it or moved it to Wayland. Ending the session
+            # would throw the user out of a running game.
+            state.blind = True
+            logger.warning(
+                "launchers: Steam runs with -gamepadui but no %r window was found in %.0fs (changed by a Steam "
+                "update?) -- staying in couch mode until Steam exits",
+                BIG_PICTURE_WINDOW_TITLE, BIG_PICTURE_APPEAR_TIMEOUT_S,
+            )
             return True
         logger.warning(
             "launchers: no %r window %.0fs after launch -- treating Big Picture as closed",

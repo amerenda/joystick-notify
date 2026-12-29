@@ -46,6 +46,9 @@ class ManualExitWatcher:
         self._buttons = tuple(buttons)
         self._hold_seconds = hold_seconds
         self._task: asyncio.Task | None = None
+        # The exit that a completed hold started. Kept apart from the hold:
+        # releasing the buttons cancels a hold, never a running exit.
+        self._exit_task: asyncio.Task | None = None
 
     async def start(self, device_id: str) -> None:
         await self.stop()
@@ -95,6 +98,7 @@ class ManualExitWatcher:
         combo_label = "+".join(self._buttons)
 
         async def fire_after_hold() -> None:
+            nonlocal hold_task
             try:
                 await asyncio.sleep(self._hold_seconds)
             except asyncio.CancelledError:
@@ -104,6 +108,10 @@ class ManualExitWatcher:
                 "manual_exit: %s held %.1fs -> forcing exit to desk (launched process left untouched)",
                 combo_label, self._hold_seconds,
             )
+            # From here on a button release (or stop(), which the exit itself
+            # calls) must not cancel this task: it would end the desk exit
+            # halfway, in couch mode with no watcher left.
+            self._exit_task, hold_task = hold_task, None
             await self._on_exit()
 
         try:

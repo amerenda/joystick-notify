@@ -196,6 +196,10 @@ async def wake_and_verify(
                 )
                 still_pending.append(addr)
         pending = still_pending
+        if 0 in pending and attempt < attempts:
+            # One lost frame, or a TV that was still going to standby when
+            # the first wake came, must not leave the TV off.
+            await image_view_on(adapter)
 
     unconfirmed = pending
     if unconfirmed:
