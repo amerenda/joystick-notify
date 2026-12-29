@@ -201,6 +201,41 @@ async def restore_dpms_off(previously_off: set[str]) -> None:
     await _run(cmd)
 
 
+async def ensure_powered(port: str, *, attempts: int = 6, delay_s: float = 0.5) -> bool:
+    """Makes sure that `port` has power (DPMS on), not only that KWin has it
+    enabled. Returns False when it stays off.
+
+    Found live 2026-12-28: the desk screen was locked and blanked by KDE
+    when the controller connected. KWin kept DPMS off across the output
+    switch, so the TV and later the desk monitor were "enabled" with no
+    signal, and the HDMI audio sink never appeared. The SimulateUserActivity
+    call in screen_lock.py is not sufficient when the switch follows it
+    closely.
+
+    Two "on" reads in sequence are necessary: a power-off that is still in
+    progress can come after the first one. When the state cannot be read
+    after `--dpms on`, the result is True: an unreadable state must not
+    make a working switch fail.
+    """
+    on_reads = 0
+    for attempt in range(1, attempts + 1):
+        state = (await dpms_states()).get(port)
+        if state == "on":
+            on_reads += 1
+            if on_reads == 2:
+                return True
+        else:
+            on_reads = 0
+            logger.warning(
+                "display: %s has no power (dpms=%s, attempt %d/%d), sending dpms on",
+                port, state or "unknown", attempt, attempts,
+            )
+            await _run(["kscreen-doctor", "--dpms", "on"])
+        if attempt < attempts:
+            await asyncio.sleep(delay_s)
+    return state is None
+
+
 async def get_kscreen_json() -> dict | None:
     rc, out = await _run(["kscreen-doctor", "-j"])
     if rc != 0:
@@ -241,10 +276,14 @@ async def _apply_and_verify(enable_port: str, mode: str, disable_port: str, *, m
             ]
         )
         kjson = await get_kscreen_json()
-        if rc == 0 and kjson is not None and output_enabled(kjson, enable_port):
+        enabled = rc == 0 and kjson is not None and output_enabled(kjson, enable_port)
+        if enabled and await ensure_powered(enable_port):
             logger.info("display: %s active (attempt %d/%d)", enable_port, attempt, max_attempts)
             return True
-        logger.warning("display: switch to %s did not take (attempt %d/%d, rc=%d): %s", enable_port, attempt, max_attempts, rc, out)
+        if enabled:
+            logger.warning("display: %s is enabled but has no power (attempt %d/%d)", enable_port, attempt, max_attempts)
+        else:
+            logger.warning("display: switch to %s did not take (attempt %d/%d, rc=%d): %s", enable_port, attempt, max_attempts, rc, out)
         if attempt < max_attempts:
             await asyncio.sleep(retry_delay_s)
     return False

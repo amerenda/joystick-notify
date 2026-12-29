@@ -239,3 +239,87 @@ def test_merge_drm_connectors_offers_outputs_kscreen_does_not_list(tmp_path):
     assert set(merged) == {"HDMI-A-1", "HDMI-A-2", "DP-1", "DP-9"}
     assert merged["HDMI-A-2"].model == "Monitor"
     assert merged["HDMI-A-1"].connected is False
+
+
+class FakePower:
+    """kscreen-doctor with a DPMS state that survives an output switch,
+    like KWin on 2026-12-28. `ignored_on` = number of "--dpms on" commands
+    without effect; `off_after_reads` = power goes off after that read.
+    """
+
+    def __init__(self, port, power="off", ignored_on=0, off_after_reads=None, readable=True):
+        self.port, self.power = port, power
+        self.ignored_on, self.off_after_reads, self.readable = ignored_on, off_after_reads, readable
+        self.reads = self.on_commands = self.switches = 0
+
+    async def run(self, cmd, timeout=None):
+        if cmd == ["kscreen-doctor", "--dpms", "show"]:
+            if not self.readable:
+                return -1, "timeout"
+            power = self.power
+            self.reads += 1
+            if self.reads == self.off_after_reads:
+                self.power = "off"
+            return 0, f"dpms mode for screen {self.port}: {power}\n"
+        if cmd == ["kscreen-doctor", "--dpms", "on"]:
+            self.on_commands += 1
+            if self.on_commands > self.ignored_on:
+                self.power = "on"
+            return 0, ""
+        assert cmd[1] == f"output.{self.port}.enable"
+        self.switches += 1
+        return 0, ""
+
+    async def json(self):
+        return {"outputs": [{"name": self.port, "enabled": True, "connected": True}]}
+
+
+def _switch(monkeypatch, fake, max_attempts=2):
+    real_sleep = asyncio.sleep
+
+    async def no_wait(_delay):
+        await real_sleep(0)
+
+    monkeypatch.setattr(display_module, "_run", fake.run)
+    monkeypatch.setattr(display_module, "get_kscreen_json", fake.json)
+    monkeypatch.setattr(display_module.asyncio, "sleep", no_wait)
+    return asyncio.run(
+        display_module._apply_and_verify(fake.port, "mode", "OTHER", max_attempts=max_attempts, retry_delay_s=0)
+    )
+
+
+def test_switch_turns_power_on_when_kwin_kept_it_off(monkeypatch):
+    for port in ("HDMI-A-1", "DP-2"):
+        fake = FakePower(port)
+        assert _switch(monkeypatch, fake)
+        assert (fake.power, fake.on_commands, fake.switches) == ("on", 1, 1)
+
+
+def test_switch_sends_no_dpms_command_when_power_is_on(monkeypatch):
+    fake = FakePower("HDMI-A-1", power="on")
+    assert _switch(monkeypatch, fake)
+    assert fake.on_commands == 0
+
+
+def test_switch_repeats_dpms_on_until_it_takes(monkeypatch):
+    fake = FakePower("HDMI-A-1", ignored_on=2)
+    assert _switch(monkeypatch, fake)
+    assert (fake.power, fake.on_commands) == ("on", 3)
+
+
+def test_switch_catches_a_power_off_after_the_first_read(monkeypatch):
+    fake = FakePower("HDMI-A-1", power="on", off_after_reads=1)
+    assert _switch(monkeypatch, fake)
+    assert (fake.power, fake.on_commands) == ("on", 1)
+
+
+def test_switch_fails_when_the_output_never_gets_power(monkeypatch):
+    fake = FakePower("HDMI-A-1", ignored_on=1000)
+    assert not _switch(monkeypatch, fake)
+    assert fake.switches == 2
+
+
+def test_switch_does_not_fail_when_dpms_cannot_be_read(monkeypatch):
+    fake = FakePower("HDMI-A-1", readable=False)
+    assert _switch(monkeypatch, fake)
+    assert fake.on_commands > 0
