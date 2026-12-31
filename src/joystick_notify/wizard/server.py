@@ -29,7 +29,7 @@ from ..actions import screen_lock as screen_lock_actions
 from ..config import store as config_store
 from ..config.schema import CustomCommand
 from ..devices import cec as cec_discover
-from ..health import Health, read_snapshot
+from ..core.health import Health, read_snapshot
 from . import auth as auth_module
 
 logger = logging.getLogger(__name__)
@@ -622,7 +622,7 @@ async def events_fragment(request: Request):
     """
     import datetime
 
-    from ..event_log import DEFAULT_LEVEL_FILTER, filter_events, read_events
+    from ..core.event_log import DEFAULT_LEVEL_FILTER, filter_events, read_events
 
     level = request.query_params.get("level", DEFAULT_LEVEL_FILTER)
     events = list(reversed(filter_events(read_events(), level)))[:50]
@@ -634,7 +634,7 @@ async def events_fragment(request: Request):
 
 
 async def api_events(request: Request):
-    from ..event_log import DEFAULT_LEVEL_FILTER, filter_events, read_events
+    from ..core.event_log import DEFAULT_LEVEL_FILTER, filter_events, read_events
 
     level = request.query_params.get("level", DEFAULT_LEVEL_FILTER)
     events = list(reversed(filter_events(read_events(), level)))[:50]

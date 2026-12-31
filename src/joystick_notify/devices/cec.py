@@ -30,7 +30,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
-from ..health import Health, default_state_dir
+from ..core.health import Health, default_state_dir
 
 logger = logging.getLogger(__name__)
 

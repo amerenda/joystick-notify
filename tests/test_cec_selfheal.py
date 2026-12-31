@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 
 from joystick_notify.devices import cec as cec_discover
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 
 
 def _tracked(value):

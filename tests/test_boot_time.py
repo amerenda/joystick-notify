@@ -1,4 +1,4 @@
-from joystick_notify.boot_time import is_fresh_boot, read_system_uptime_s
+from joystick_notify.core.boot_time import is_fresh_boot, read_system_uptime_s
 
 
 def test_is_fresh_boot_true_below_threshold():

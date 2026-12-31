@@ -3,7 +3,7 @@ from pathlib import Path
 
 from joystick_notify.actions import cec_follower
 from joystick_notify.actions.cec_follower import CecFollower, decide, pack_msg, unpack_msg
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 
 
 def test_ioctl_numbers_match_linux_cec_h():

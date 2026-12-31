@@ -15,7 +15,7 @@ import re
 from dataclasses import dataclass
 
 from ..config.schema import AudioConfig
-from ..health import Health
+from ..core.health import Health
 
 logger = logging.getLogger(__name__)
 

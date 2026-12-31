@@ -17,28 +17,21 @@ import sys
 from pathlib import Path
 from typing import Callable
 
-from .actions import audio as audio_actions
-from .actions import cec_control
-from .actions import cec_follower
-from .actions import display as display_actions
-from .actions import hooks as hooks_actions
-from .actions import launchers
-from .actions import layout_guard
-from .actions import notifications as notifications_actions
-from .actions import screen_lock as screen_lock_actions
-from .activity_gate import ActivityGate
+from .actions import session_actions
+from .core.activity_gate import ActivityGate
 from .config import store as config_store
-from .config.schema import CecConfig, JoystickNotifyConfig
-from .debounce import Debouncer, DeviceEvent
+from .config.schema import JoystickNotifyConfig
+from .core.debounce import Debouncer, DeviceEvent
 from .devices import cec as cec_discover
-from .devices.detect import HidrawLivenessWatcher, UdevWatcher, owner_present
-from .event_log import headline
-from .health import HEARTBEAT_INTERVAL_SECONDS, Health
+from .devices.detect import HidrawLivenessWatcher, UdevWatcher
+from .core.event_log import headline
+from .core.health import HEARTBEAT_INTERVAL_SECONDS, Health
 from .manual_exit import ManualExitWatcher
 from .session_env import ensure_session_environment
 from .shutdown_watcher import ShutdownWatcher
-from .supervisor import supervise
-from .state_machine import ActionHooks, ActivationError, Mode, StateMachine
+from .core.supervisor import supervise
+from .core.sequencer import Sequencer
+from .core.state_machine import ActionHooks, Mode, StateMachine
 
 logger = logging.getLogger(__name__)
 
@@ -109,34 +102,6 @@ async def _forward_to_state_machine(
     await sm.handle_device_event(event)
 
 
-class CouchSessionResources:
-    """Owns state that's scoped to a single couch-mode session and needs a
-    matching teardown when it ends: the CEC active-source retry task, the
-    held screen-lock inhibit cookie, and the manual-exit shortcut watcher.
-
-    Plain attributes on one object, not `nonlocal` closure variables in
-    build_hooks() -- confirmed growing three times already (CEC retry
-    task, screen-lock cookie, manual-exit watcher), each addition meaning
-    another nonlocal declaration to remember in both activate_couch() and
-    activate_desk(). A fourth couch-scoped resource is now one attribute,
-    not two edited functions.
-    """
-
-    def __init__(self, manual_exit_watcher: ManualExitWatcher) -> None:
-        self.manual_exit_watcher = manual_exit_watcher
-        self.cec_retry_task: asyncio.Task | None = None
-        self.cec_wake_verify_task: asyncio.Task | None = None
-        # Couch-scoped kernel CEC follower (actions/cec_follower.py).
-        self.cec_follower: cec_follower.CecFollower | None = None
-        # Couch-scoped screen layout guard (actions/layout_guard.py).
-        self.layout_guard: layout_guard.LayoutGuard | None = None
-        self.screen_lock_cookie: str | None = None
-        # The screen was locked when couch mode started: activate_desk()
-        # locks it again so exiting never leaves the desk unlocked.
-        self.relock_on_desk = False
-        self.notifications_cookie: str | None = None
-
-
 def build_hooks(
     config: JoystickNotifyConfig,
     health: Health,
@@ -144,353 +109,10 @@ def build_hooks(
     config_path: Path | None = None,
     owner_is_live: Callable[[str], bool] | None = None,
 ) -> ActionHooks:
-    resources = CouchSessionResources(manual_exit_watcher)
-
-    def _current_cec() -> CecConfig:
-        # Re-read the CEC section fresh from disk on every activation,
-        # rather than trusting `config.cec` cached at daemon startup --
-        # mirrors _forward_to_state_machine()'s auto_switch_enabled reload
-        # above for the exact same reason: the wizard saves through a
-        # completely separate config object (config_store.load() inside
-        # its own request handler), so without this, unchecking "Enable
-        # CEC" (or changing any other CEC field) updated config.toml on
-        # disk but had zero effect on the running daemon until it was
-        # restarted. One small TOML parse per couch/desk transition is
-        # cheap enough not to matter.
-        return config_store.load_or_last_good(config_path).cec
-
-    def _current_display():
-        # Same reason as _current_cec(): ports and modes saved in the wizard
-        # (e.g. couch_port) must apply on the next transition, not after a
-        # daemon restart.
-        return config_store.load_or_last_good(config_path).display
-
-    def _current_audio():
-        return config_store.load_or_last_good(config_path).audio
-
-    async def _cec_adapter(cec: CecConfig) -> str | None:
-        # Self-heal runs even with an explicit adapter configured: skipping
-        # it there meant an unconfigured /dev/cec0 (2026-10-23) was never
-        # repaired on the one install that sets cec.adapter.
-        found = await cec_discover.ensure_adapter(health)
-        return cec.adapter or found
-
-    def _stop_layout_guard() -> None:
-        if resources.layout_guard is not None:
-            resources.layout_guard.stop()
-            resources.layout_guard = None
-
-    def _start_layout_guard() -> None:
-        _stop_layout_guard()
-
-        async def _enforce() -> None:
-            await display_actions.enforce_couch_layout(_current_display(), health)
-
-        guard = layout_guard.LayoutGuard(_enforce)
-        if guard.start():
-            resources.layout_guard = guard
-
-    def _stop_follower() -> None:
-        if resources.cec_follower is not None:
-            resources.cec_follower.stop()
-            resources.cec_follower = None
-
-    def _start_follower(adapter: str, cec: CecConfig) -> None:
-        _stop_follower()
-        phys_addr = cec.active_source_phys_addr
-        if not phys_addr:
-            return
-
-        async def _reassert() -> None:
-            await cec_control.set_stream_path_and_active_source(adapter, phys_addr)
-            # Puts the receiver back on the TV/ARC input as well.
-            await cec_control.wake_non_tv_targets(adapter, phys_addr, cec.standby_targets)
-
-        follower = cec_follower.CecFollower(
-            adapter, phys_addr, _reassert, health, guard_s=cec.active_source_guard_s
-        )
-        if follower.start():
-            resources.cec_follower = follower
-
-    def _spawn_wake_verify(adapter: str, cec: CecConfig) -> None:
-        # Runs concurrently with display/audio/launch, never blocking them
-        # -- CEC wake confirmation can take up to
-        # wake_verify_attempts * wake_verify_delay_s, and the couch
-        # activation the user actually sees must not wait on it (same
-        # reasoning as activate_desk() running CEC standby last: the CEC
-        # step is allowed to be slow/best-effort, the rest of the
-        # transition is not). Reports the confirmed/unconfirmed outcome to
-        # the "cec" health component once known, superseding the
-        # optimistic "wake + active-source sent" set immediately below.
-        async def _verify() -> None:
-            unconfirmed = await cec_control.wake_and_verify(
-                adapter,
-                cec.standby_targets,
-                health,
-                attempts=cec.wake_verify_attempts,
-                delay_s=cec.wake_verify_delay_s,
-            )
-            if unconfirmed:
-                health.failed(
-                    "cec",
-                    f"wake unconfirmed for address(es) {unconfirmed}",
-                    "target(s) may still be off after retries",
-                )
-            else:
-                health.ok("cec", "wake confirmed for all targets")
-
-        resources.cec_wake_verify_task = supervise("cec_wake_verify", _verify(), health)
-
-    async def activate_couch(device_id: str) -> None:
-        # First, so nothing else that follows is hidden behind a lock
-        # screen — display/CEC/audio/launch all still proceed regardless,
-        # but the user should actually be able to see the result.
-        if config.screen_lock.enabled:
-            resources.relock_on_desk = await screen_lock_actions.get_active()
-        resources.screen_lock_cookie =await screen_lock_actions.activate_couch(config.screen_lock, health)
-        resources.notifications_cookie = await notifications_actions.activate_couch(config.notifications, health)
-        cec = _current_cec()
-        adapter = None
-        tv_on = False
-        if cec.enabled:
-            adapter = await _cec_adapter(cec)
-            if adapter is None:
-                health.failed("cec", "CEC enabled but no adapter found at activation time")
-            else:
-                tv_on = await cec_control.power_status(adapter, 0) == "on"
-        if tv_on:
-            # TV already on: give its HDMI input a signal BEFORE switching
-            # to it. Switching first left the TV on an input with no signal
-            # for ~5s, and the TV went to <Standby> (CEC monitor 2026-12-04).
-            await display_actions.activate_couch(_current_display(), health, settle_s=0.0)
-        if adapter is not None:
-            resources.cec_retry_task = await cec_control.wake_and_select_input(
-                adapter,
-                cec.active_source_phys_addr or None,
-                health,
-                wake_delay_s=cec.wake_delay_s,
-                retries=cec.active_source_retries,
-                retry_delay_s=cec.active_source_retry_delay_s,
-                wake_targets=cec.standby_targets,
-            )
-            health.ok("cec", "wake + active-source sent")
-            _start_follower(adapter, cec)
-            _spawn_wake_verify(adapter, cec)
-        if not tv_on:
-            await display_actions.activate_couch(_current_display(), health)
-        _start_layout_guard()
-        await audio_actions.activate_couch(_current_audio(), health)
-        if config.shortcuts.exit_couch_enabled:
-            await resources.manual_exit_watcher.start(device_id)
-
-    async def activate_desk() -> None:
-        # Each step runs even when an earlier one fails: a CEC or audio error
-        # must not leave the desk monitor off or the auto-lock disabled. The
-        # first error is raised at the end, so the state machine knows that
-        # the exit is incomplete.
-        errors: list[Exception] = []
-
-        async def step(name: str, coro) -> None:
-            try:
-                await coro
-            except Exception as e:
-                logger.exception("daemon: desk exit step %r failed, continuing", name)
-                errors.append(e)
-
-        await step("manual exit watcher", resources.manual_exit_watcher.stop())
-        _stop_layout_guard()
-        _stop_follower()
-        if resources.cec_retry_task is not None:
-            resources.cec_retry_task.cancel()
-            resources.cec_retry_task = None
-        if resources.cec_wake_verify_task is not None:
-            resources.cec_wake_verify_task.cancel()
-            resources.cec_wake_verify_task = None
-        # Exit the launched process BEFORE the display switch, not after:
-        # confirmed live 2026-08-22 that leaving Big Picture running
-        # across a display-mode change (even just until the *next* couch
-        # entry) is what caused a fullscreen-exclusive Steam window to
-        # lose HDMI signal entirely -- see
-        # launchers.launch_steam_bigpicture()'s docstring for the full
-        # root cause. Getting rid of it before the desk resolution switch
-        # avoids the same race in the other direction.
-        if config.on_connect.run or config.on_connect.teardown_command:
-            await step("exit launched", launchers.exit_launched(
-                config.on_connect.run,
-                config.on_connect.teardown_command,
-                steam_background=config.on_connect.steam_background,
-            ))
-        # Display/audio/screen-lock FIRST, CEC standby LAST: CEC standby is
-        # best-effort and can legitimately take a long time (up to
-        # standby_verify_attempts * standby_verify_delay_s *PER TARGET* --
-        # confirmed live 2026-08-22, ~30s across two targets when the TV
-        # simply wasn't responding to standby at all). It used to run
-        # first, which meant a slow or failing CEC negotiation held the
-        # user's actual monitor/audio switch hostage behind it. The switch
-        # that matters every time should never wait on the part that's
-        # allowed to fail.
-        async def desk_display() -> None:
-            if await display_actions.activate_desk(_current_display(), health) is False:
-                raise ActivationError("display", f"desk output {_current_display().desk_port} did not come up")
-
-        async def desk_audio() -> None:
-            await audio_actions.activate_desk(_current_audio(), health)
-
-        await step("display", desk_display())
-        await step("audio", desk_audio())
-        await step(
-            "screen lock",
-            screen_lock_actions.activate_desk(config.screen_lock, health, resources.screen_lock_cookie),
-        )
-        resources.screen_lock_cookie = None
-        if resources.relock_on_desk:
-            resources.relock_on_desk = False
-            await step("relock", screen_lock_actions.lock(health))
-        await step(
-            "notifications",
-            notifications_actions.activate_desk(config.notifications, health, resources.notifications_cookie),
-        )
-        resources.notifications_cookie = None
-        # After the desk display/audio switch, before the slow best-effort
-        # CEC standby: see launchers.start_steam_background().
-        if (
-            config.on_connect.steam_background
-            and config.on_connect.run == "steam-bigpicture"
-            and not config.on_connect.teardown_command
-        ):
-            await step("steam background", launchers.start_steam_background())
-
-        async def tv_standby() -> None:
-            cec = _current_cec()
-            if cec.enabled and cec.power_off_on_teardown:
-                adapter = await _cec_adapter(cec)
-                if adapter is not None:
-                    await cec_control.standby_and_verify(
-                        adapter,
-                        cec.standby_targets,
-                        health,
-                        phys_addr=cec.active_source_phys_addr or None,
-                        attempts=cec.standby_verify_attempts,
-                        delay_s=cec.standby_verify_delay_s,
-                    )
-
-        await step("tv standby", tv_standby())
-        if errors:
-            raise errors[0]
-
-    async def launch() -> None:
-        if config.on_connect.run:
-            await launchers.launch(config.on_connect.run)
-
-    async def is_launch_process_alive() -> bool:
-        if config.on_connect.run:
-            return await launchers.is_launch_process_alive(config.on_connect.run)
-        return True
-
-    async def has_launch_target() -> bool:
-        return bool(config.on_connect.run)
-
-    async def is_owner_present(device_id: str) -> bool:
-        return owner_present(device_id, owner_is_live)
-
-    async def on_reconnect_while_couch(device_id: str) -> None:
-        # Restarts the manual-exit shortcut watcher against whatever evdev
-        # node the reconnect landed on -- a brief disconnect/reconnect
-        # within disconnect_grace_s never tears couch mode down, but the
-        # watcher already exited (OSError on the now-dead node) and nothing
-        # else would ever restart it for the rest of this session.
-        if config.shortcuts.exit_couch_enabled:
-            await resources.manual_exit_watcher.start(device_id)
-
-    async def enter_couch_idle() -> None:
-        # Owner absent, game still running: screensaver + TV standby,
-        # WITHOUT touching display/audio or leaving Mode.COUCH -- the
-        # couch session stays fully set up so a reconnect resumes
-        # instantly instead of redoing the whole desk->couch activation.
-        # Engaging the screensaver locks the screen, which "keep the screen
-        # unlocked in couch mode" forbids -- skip it, the TV standby below
-        # still blanks the picture. Fresh from disk like _current_cec().
-        if not config_store.load_or_last_good(config_path).screen_lock.enabled:
-            await screen_lock_actions.activate_screensaver(health)
-        if resources.cec_follower is not None:
-            resources.cec_follower.power_on = False
-        cec = _current_cec()
-        if cec.enabled and cec.power_off_on_teardown:
-            adapter = await _cec_adapter(cec)
-            if adapter is not None:
-                await cec_control.standby_and_verify(
-                    adapter,
-                    cec.standby_targets,
-                    health,
-                    phys_addr=cec.active_source_phys_addr or None,
-                    attempts=cec.standby_verify_attempts,
-                    delay_s=cec.standby_verify_delay_s,
-                )
-
-    async def detect_live_mode():
-        return await display_actions.detect_active_mode(_current_display())
-
-    async def activate_desk_display() -> None:
-        await display_actions.activate_desk(_current_display(), health)
-
-    async def exit_couch_idle() -> None:
-        # Wakes the TV back up and dismisses the screensaver -- the mirror
-        # of enter_couch_idle(), fired on reconnect (see
-        # on_reconnect_while_couch's sibling handling in state_machine.py).
-        cec = _current_cec()
-        if cec.enabled:
-            adapter = await _cec_adapter(cec)
-            if adapter is not None:
-                # Store the returned retry-loop task the same way
-                # activate_couch() does, so a later activate_desk() cancels
-                # THIS one too, not just whatever activate_couch() spawned
-                # (which has almost certainly already finished its own
-                # bounded retries by the time an idle session wakes back up).
-                resources.cec_retry_task = await cec_control.wake_and_select_input(
-                    adapter,
-                    cec.active_source_phys_addr or None,
-                    health,
-                    wake_delay_s=cec.wake_delay_s,
-                    retries=cec.active_source_retries,
-                    retry_delay_s=cec.active_source_retry_delay_s,
-                    wake_targets=cec.standby_targets,
-                )
-                if resources.cec_follower is not None and resources.cec_follower.running:
-                    resources.cec_follower.power_on = True
-                    resources.cec_follower.restart_guard()
-                else:
-                    _start_follower(adapter, cec)
-                _spawn_wake_verify(adapter, cec)
-        await screen_lock_actions.deactivate_screensaver(health)
-
-    async def run_hooks(phase: str) -> None:
-        # Fresh from disk on every phase (same reasoning as _current_cec):
-        # editing hooks in the wizard must apply to the very next
-        # transition without a daemon restart.
-        hooks_cfg = config_store.load_or_last_good(config_path).hooks
-        commands = getattr(hooks_cfg, phase)
-        if commands:
-            mode = "couch" if phase in ("prestart", "poststart") else "desk"
-            failed = await hooks_actions.run_phase(phase, commands, mode, hooks_cfg.timeout_s)
-            if failed:
-                health.failed("hooks", f"{len(failed)} {phase} hook(s) failed", "; ".join(failed)[:300])
-            else:
-                health.ok("hooks", f"{phase} ok")
-
-    return ActionHooks(
-        run_hooks=run_hooks,
-        activate_couch=activate_couch,
-        activate_desk=activate_desk,
-        launch=launch,
-        is_launch_process_alive=is_launch_process_alive,
-        is_owner_present=is_owner_present,
-        on_reconnect_while_couch=on_reconnect_while_couch,
-        has_launch_target=has_launch_target,
-        enter_couch_idle=enter_couch_idle,
-        exit_couch_idle=exit_couch_idle,
-        detect_live_mode=detect_live_mode,
-        activate_desk_display=activate_desk_display,
-    )
+    """Gives the actions to the core sequencer. The step order is in
+    core/sequencer.py, not here (core/CONTRACT.md)."""
+    actions, probes = session_actions.build(config, health, manual_exit_watcher, config_path, owner_is_live)
+    return Sequencer(actions, health, probes).hooks()
 
 
 async def run_daemon(config_path: Path | None = None) -> None:
@@ -688,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     # process is launched (systemd unit, manual shell, nohup'd background
     # process) -- requested directly after live troubleshooting made clear
     # that ad hoc log file locations chosen per-launch aren't discoverable.
-    from .health import default_state_dir
+    from .core.health import default_state_dir
 
     log_dir = default_state_dir()
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -706,7 +328,7 @@ def main(argv: list[str] | None = None) -> int:
 
     # Bounded, cross-process-readable event log (INFO+ only) for the
     # wizard's "what just happened" view -- see event_log.py.
-    from .event_log import EventLogHandler
+    from .core.event_log import EventLogHandler
 
     logging.getLogger("joystick_notify").addHandler(EventLogHandler())
 

@@ -20,8 +20,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config.schema import DisplayConfig
-from ..health import Health
-from ..state_machine import MIXED_LAYOUT, ActivationError, Mode
+from ..core.health import Health
+from ..core.state_machine import MIXED_LAYOUT, ActivationError, Mode
 
 logger = logging.getLogger(__name__)
 

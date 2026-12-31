@@ -1,7 +1,7 @@
 import os
 from pathlib import Path
 
-from joystick_notify.debounce import RawEvent, RawKind
+from joystick_notify.core.debounce import RawEvent, RawKind
 from joystick_notify.devices.detect import (
     HidrawLivenessWatcher,
     UdevWatcher,
@@ -17,7 +17,7 @@ from joystick_notify.devices.detect import (
     vendor_product,
 )
 from joystick_notify.devices.profiles import GENERIC_PROFILE, match_profile
-from joystick_notify.health import Health
+from joystick_notify.core.health import Health
 
 
 def test_stable_device_id_prefers_hid_uniq():

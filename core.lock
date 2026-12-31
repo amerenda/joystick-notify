@@ -1,0 +1,16 @@
+{
+  "note": "sha256 of each file in src/joystick_notify/core. Locked: CONTRACT.md in that folder. Change it only in a core change: python3 tools/core_lock.py --write",
+  "files": {
+    "CONTRACT.md": "74950271f38918f8a68c7a762e52344aad787d834a10ee91fe5d611708cc1545",
+    "__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+    "activity_gate.py": "b101b7554558ce69866d413bfed4d4a7be15f140ab9faf53165f2ac2bb5abafb",
+    "atomic_json.py": "bf6e39dea40524d69a921880d2735ceee8b10b643b9e2d636b595334e7d39bf2",
+    "boot_time.py": "6a3a5f0420a0f0b3dd8f721df177a9ba85939214efa0fb3710d6b6f8373cf71e",
+    "debounce.py": "8a00652258f9064aae881ba48ff68e430154f960349c2562d6fea1e27bb44f55",
+    "event_log.py": "e319e019d5022988faa9ceca3aebd621199d53522e1f76798a0d40e5fc7c1bbb",
+    "health.py": "e7238614da361f4910b8ae251b3127cce54c53cdba9d2eaeb331b9207e8e4e08",
+    "sequencer.py": "aa08bdb791fc07d3dfe492dac355e8180abf1d03babeee4a63d079d4b0b1f326",
+    "state_machine.py": "42ca79a6691949d14f06b4e58c1ea9a23a856dd69c67455c0fa1b29b7b6020b6",
+    "supervisor.py": "94b54e483845ed87e05cf59faabb0dde9e3837a7daf4a326968254bdc90c778e"
+  }
+}

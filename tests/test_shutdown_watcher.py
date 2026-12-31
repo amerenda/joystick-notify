@@ -6,7 +6,7 @@ import asyncio
 
 import pytest
 
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 from joystick_notify.shutdown_watcher import ShutdownWatcher, prepare_for_shutdown_match_rule
 
 

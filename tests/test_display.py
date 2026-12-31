@@ -6,7 +6,7 @@ import pytest
 from joystick_notify.actions import display as display_module
 from joystick_notify.actions.display import connector_status, detect_active_mode, output_enabled, parse_outputs
 from joystick_notify.config.schema import DisplayConfig
-from joystick_notify.state_machine import MIXED_LAYOUT, Mode
+from joystick_notify.core.state_machine import MIXED_LAYOUT, Mode
 
 KSCREEN_JSON = {
     "outputs": [

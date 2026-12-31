@@ -36,9 +36,9 @@ import time
 from dataclasses import dataclass
 from typing import Callable
 
-from ..debounce import RawEvent, RawKind
-from ..health import Health
-from ..supervisor import supervise
+from ..core.debounce import RawEvent, RawKind
+from ..core.health import Health
+from ..core.supervisor import supervise
 from .profiles import GENERIC_PROFILE, match_profile
 
 logger = logging.getLogger(__name__)
