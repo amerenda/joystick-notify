@@ -25,6 +25,16 @@ hardware; see the migration plan for the staged rollout this repo's `main`
 branch (still the live v1 bash implementation) will follow before this
 replaces it.
 
+## Core and contract
+
+The mode logic and the step order are in `src/joystick_notify/core/`. That
+folder is locked: `core.lock` holds the hash of each file, and
+`python3 tools/core_lock.py` (also a test and a CI step) fails when they
+are different. `src/joystick_notify/core/CONTRACT.md` gives the phases, the
+action interface and the list of changes that need a core change. A fix for
+one device or one step goes in its action in
+`src/joystick_notify/actions/`, not in the core.
+
 ## Requirements
 
 - Python 3.11+

@@ -8,7 +8,7 @@ from joystick_notify.devices.cec import (
     parse_own_physical_address,
     parse_topology,
 )
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 from pathlib import Path
 
 
@@ -368,7 +368,7 @@ def test_wake_non_tv_targets_sends_system_audio_mode_request_skips_tv():
 
 def test_wake_and_select_input_wakes_non_tv_targets_before_active_source():
     from joystick_notify.actions import cec_control
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
 
     calls = []
 
@@ -411,7 +411,7 @@ def _fake_run_with_power(states: dict[str, str], calls: list):
 
 def test_wake_and_select_input_only_switches_input_when_tv_already_on(tmp_path):
     from joystick_notify.actions import cec_control
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
 
     calls = []
     orig_run = cec_control._run
@@ -430,7 +430,7 @@ def test_wake_and_select_input_only_switches_input_when_tv_already_on(tmp_path):
 
 def test_wake_and_select_input_wakes_tv_in_standby(tmp_path):
     from joystick_notify.actions import cec_control
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
 
     calls = []
     orig_run = cec_control._run

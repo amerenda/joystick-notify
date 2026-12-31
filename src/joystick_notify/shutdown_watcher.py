@@ -37,8 +37,8 @@ import logging
 import os
 from typing import AsyncIterator, Awaitable, Callable, Optional
 
-from .event_log import headline
-from .health import Health
+from .core.event_log import headline
+from .core.health import Health
 
 logger = logging.getLogger(__name__)
 

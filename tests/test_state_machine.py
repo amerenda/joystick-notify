@@ -4,9 +4,9 @@ from pathlib import Path
 
 import pytest
 
-from joystick_notify.debounce import DeviceEvent, StableKind
-from joystick_notify.health import Health, Status
-from joystick_notify.state_machine import MIXED_LAYOUT, ActionHooks, ActivationError, Mode, StateMachine
+from joystick_notify.core.debounce import DeviceEvent, StableKind
+from joystick_notify.core.health import Health, Status
+from joystick_notify.core.state_machine import MIXED_LAYOUT, ActionHooks, ActivationError, Mode, StateMachine
 
 
 def make_health(tmp_path):

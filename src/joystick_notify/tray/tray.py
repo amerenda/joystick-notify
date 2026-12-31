@@ -17,7 +17,7 @@ import webbrowser
 from enum import Enum
 
 from ..config import store as config_store
-from ..health import HealthSnapshot, Status, read_snapshot
+from ..core.health import HealthSnapshot, Status, read_snapshot
 
 SERVICE = "joystick-notify.service"
 POLL_INTERVAL_MS = 2000

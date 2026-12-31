@@ -33,7 +33,7 @@ import asyncio
 import logging
 
 from ..config.schema import ScreenLockConfig
-from ..health import Health
+from ..core.health import Health
 
 logger = logging.getLogger(__name__)
 

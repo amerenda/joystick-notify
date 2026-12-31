@@ -8,9 +8,9 @@ import pytest
 from joystick_notify.actions import hooks
 from joystick_notify.config.schema import JoystickNotifyConfig
 from joystick_notify.config.store import load, save
-from joystick_notify.debounce import DeviceEvent, StableKind
-from joystick_notify.health import Health
-from joystick_notify.state_machine import ActionHooks, ActivationError, Mode, StateMachine
+from joystick_notify.core.debounce import DeviceEvent, StableKind
+from joystick_notify.core.health import Health
+from joystick_notify.core.state_machine import ActionHooks, ActivationError, Mode, StateMachine
 
 
 def test_clean_commands_drops_blanks_and_non_strings():

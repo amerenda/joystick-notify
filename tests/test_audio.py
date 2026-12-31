@@ -4,7 +4,7 @@ from pathlib import Path
 from joystick_notify.actions import audio
 from joystick_notify.actions.audio import parse_sinks, resolve_hdmi_sink, resolve_sink_by_alsa, resolve_sink_by_description
 from joystick_notify.config.schema import AudioConfig
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 
 PACTL_SAMPLE = """\
 Sink #0

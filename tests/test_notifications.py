@@ -3,7 +3,7 @@ from pathlib import Path
 
 from joystick_notify.actions import notifications
 from joystick_notify.config.schema import NotificationsConfig
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 
 
 def test_parse_inhibit_cookie_extracts_uint():

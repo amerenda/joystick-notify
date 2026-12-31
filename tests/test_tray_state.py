@@ -1,6 +1,6 @@
 import time
 
-from joystick_notify.health import ComponentStatus, HealthSnapshot, Status
+from joystick_notify.core.health import ComponentStatus, HealthSnapshot, Status
 from joystick_notify.tray.tray import TrayState, tray_state
 
 

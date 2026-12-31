@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 
 from joystick_notify import manual_exit
-from joystick_notify.actions import cec_control, launchers
+from joystick_notify.actions import cec_control, launchers, session_actions
 from joystick_notify.config import store
-from joystick_notify.debounce import DeviceEvent, StableKind
+from joystick_notify.core.debounce import DeviceEvent, StableKind
 from joystick_notify.devices.detect import HidrawLivenessWatcher
-from joystick_notify.health import Health
-from joystick_notify.state_machine import ActionHooks, ActivationError, Mode, StateMachine
+from joystick_notify.core.health import Health
+from joystick_notify.core.state_machine import ActionHooks, ActivationError, Mode, StateMachine
 
 
 def connected(device_id):
@@ -312,11 +312,11 @@ async def test_failed_step_does_not_stop_the_desk_exit(monkeypatch, tmp_path):
 
         return _step
 
-    monkeypatch.setattr(daemon.launchers, "exit_launched", step("exit", error=OSError("x")))
-    monkeypatch.setattr(daemon.display_actions, "activate_desk", step("display", result=False))
-    monkeypatch.setattr(daemon.audio_actions, "activate_desk", step("audio", error=OSError("x")))
-    monkeypatch.setattr(daemon.screen_lock_actions, "activate_desk", step("lock"))
-    monkeypatch.setattr(daemon.notifications_actions, "activate_desk", step("notifications"))
+    monkeypatch.setattr(session_actions.launchers, "exit_launched", step("exit", error=OSError("x")))
+    monkeypatch.setattr(session_actions.display_actions, "activate_desk", step("display", result=False))
+    monkeypatch.setattr(session_actions.audio_actions, "activate_desk", step("audio", error=OSError("x")))
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", step("lock"))
+    monkeypatch.setattr(session_actions.notifications_actions, "activate_desk", step("notifications"))
     config = JoystickNotifyConfig()
     config.on_connect.run = "steam-bigpicture"
     config.cec.enabled = False

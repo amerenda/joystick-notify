@@ -22,8 +22,8 @@ import asyncio
 
 import pytest
 
-from joystick_notify.activity_gate import ActivityGate
-from joystick_notify.debounce import DeviceEvent, StableKind
+from joystick_notify.core.activity_gate import ActivityGate
+from joystick_notify.core.debounce import DeviceEvent, StableKind
 
 
 class FakeClock:

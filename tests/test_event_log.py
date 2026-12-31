@@ -10,7 +10,7 @@ time instead — see the module docstring for why that split matters.
 import logging
 from pathlib import Path
 
-from joystick_notify.event_log import HEADLINE, EventLogHandler, filter_events, headline, read_events
+from joystick_notify.core.event_log import HEADLINE, EventLogHandler, filter_events, headline, read_events
 
 
 def _logger_with_handler(path):

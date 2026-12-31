@@ -18,8 +18,8 @@ import asyncio
 import logging
 import re
 
-from ..health import Health
-from ..supervisor import supervise
+from ..core.health import Health
+from ..core.supervisor import supervise
 
 logger = logging.getLogger(__name__)
 

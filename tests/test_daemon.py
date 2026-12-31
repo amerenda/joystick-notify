@@ -3,11 +3,12 @@ from pathlib import Path
 
 import pytest
 
+from joystick_notify.actions import session_actions
 from joystick_notify.config import store as config_store
 from joystick_notify.config.schema import JoystickNotifyConfig
 from joystick_notify.daemon import _forward_to_state_machine, build_hooks, check_startup_health, main, run_doctor
-from joystick_notify.debounce import DeviceEvent, StableKind
-from joystick_notify.health import Health, Status
+from joystick_notify.core.debounce import DeviceEvent, StableKind
+from joystick_notify.core.health import Health, Status
 from joystick_notify.manual_exit import ManualExitWatcher
 from joystick_notify.wizard.auth import check_bearer_token, load_api_token
 
@@ -151,7 +152,6 @@ def test_forward_to_state_machine_reflects_toggle_change_on_the_very_next_event(
 
 @pytest.mark.asyncio
 async def test_activate_desk_exits_launched_process_via_builtin_default(tmp_path, monkeypatch):
-    from joystick_notify import daemon as daemon_module
 
     exit_calls = []
 
@@ -161,10 +161,10 @@ async def test_activate_desk_exits_launched_process_via_builtin_default(tmp_path
     async def _noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(daemon_module.launchers, "exit_launched", fake_exit_launched)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.launchers, "exit_launched", fake_exit_launched)
+    monkeypatch.setattr(session_actions.display_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", _noop)
 
     config = JoystickNotifyConfig()
     config.on_connect.run = "steam-bigpicture"
@@ -179,7 +179,6 @@ async def test_activate_desk_exits_launched_process_via_builtin_default(tmp_path
 
 @pytest.mark.asyncio
 async def test_activate_desk_uses_custom_teardown_command_when_set(tmp_path, monkeypatch):
-    from joystick_notify import daemon as daemon_module
 
     exit_calls = []
 
@@ -189,10 +188,10 @@ async def test_activate_desk_uses_custom_teardown_command_when_set(tmp_path, mon
     async def _noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(daemon_module.launchers, "exit_launched", fake_exit_launched)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.launchers, "exit_launched", fake_exit_launched)
+    monkeypatch.setattr(session_actions.display_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", _noop)
 
     config = JoystickNotifyConfig()
     config.on_connect.run = "my-custom-game"
@@ -208,7 +207,6 @@ async def test_activate_desk_uses_custom_teardown_command_when_set(tmp_path, mon
 
 @pytest.mark.asyncio
 async def test_activate_desk_skips_exit_launched_when_nothing_configured(tmp_path, monkeypatch):
-    from joystick_notify import daemon as daemon_module
 
     exit_calls = []
 
@@ -218,10 +216,10 @@ async def test_activate_desk_skips_exit_launched_when_nothing_configured(tmp_pat
     async def _noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(daemon_module.launchers, "exit_launched", fake_exit_launched)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.launchers, "exit_launched", fake_exit_launched)
+    monkeypatch.setattr(session_actions.display_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", _noop)
 
     config = JoystickNotifyConfig()  # no on_connect.run, no teardown_command
     health = Health(path=Path(tmp_path) / "health.json")
@@ -241,7 +239,6 @@ async def test_activate_couch_rereads_cec_enabled_from_disk_not_startup_cache(tm
     when the daemon started. Couch activation must reflect the config file
     as it is *right now*, not as it was when build_hooks() was called.
     """
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -252,10 +249,10 @@ async def test_activate_couch_rereads_cec_enabled_from_disk_not_startup_cache(tm
         cec_calls.append((args, kwargs))
         return None
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake_and_select_input)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_select_input", fake_wake_and_select_input)
 
     config_path = tmp_path / "config.toml"
 
@@ -287,7 +284,6 @@ async def test_activate_couch_picks_up_cec_enabled_toggled_on_without_restart(tm
     startup (in-memory config still has it disabled) must take effect on
     the very next couch activation, matching auto_switch_enabled's reload.
     """
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -298,10 +294,10 @@ async def test_activate_couch_picks_up_cec_enabled_toggled_on_without_restart(tm
         cec_calls.append((args, kwargs))
         return None
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake_and_select_input)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_select_input", fake_wake_and_select_input)
 
     config_path = tmp_path / "config.toml"
 
@@ -339,7 +335,6 @@ async def test_activate_couch_spawns_wake_verify_task_that_updates_health(tmp_pa
     (not blocking the rest of activation) and update the "cec" component
     once it resolves.
     """
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -353,11 +348,11 @@ async def test_activate_couch_spawns_wake_verify_task_that_updates_health(tmp_pa
         verify_calls.append((adapter, targets, kwargs))
         return []  # confirmed
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake_and_select_input)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_wake_and_verify)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_select_input", fake_wake_and_select_input)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_verify", fake_wake_and_verify)
 
     config = JoystickNotifyConfig()
     config.cec.enabled = True
@@ -386,7 +381,6 @@ def _no_real_layout_guard(monkeypatch):
     """activate_couch() starts a udev-backed layout guard. Replace it with a
     no-op so no test listens to real DRM events or runs kscreen-doctor;
     tests that check the guard patch it again."""
-    from joystick_notify import daemon as daemon_module
 
     class _Noop:
         def __init__(self, *args, **kwargs):
@@ -398,23 +392,21 @@ def _no_real_layout_guard(monkeypatch):
         def stop(self):
             pass
 
-    monkeypatch.setattr(daemon_module.layout_guard, "LayoutGuard", _Noop)
+    monkeypatch.setattr(session_actions.layout_guard, "LayoutGuard", _Noop)
 
 
 @pytest.fixture(autouse=True)
 def _no_real_cec_power_query(monkeypatch):
     """activate_couch() asks the TV for its power status. Keep every test
     off a real CEC bus; tests that need a state patch it again."""
-    from joystick_notify import daemon as daemon_module
 
     async def unknown(adapter, logical_addr):
         return "unknown"
 
-    monkeypatch.setattr(daemon_module.cec_control, "power_status", unknown)
+    monkeypatch.setattr(session_actions.cec_control, "power_status", unknown)
 
 
 def _order_hooks(tmp_path, monkeypatch, tv_state):
-    from joystick_notify import daemon as daemon_module
 
     order = []
 
@@ -434,12 +426,12 @@ def _order_hooks(tmp_path, monkeypatch, tv_state):
     async def fake_verify(adapter, targets, health, **kwargs):
         return []
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", fake_display)
-    monkeypatch.setattr(daemon_module.cec_control, "power_status", fake_power_status)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_verify)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_couch", fake_display)
+    monkeypatch.setattr(session_actions.cec_control, "power_status", fake_power_status)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_select_input", fake_wake)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_verify", fake_verify)
 
     config = JoystickNotifyConfig()
     config.cec.enabled = True
@@ -468,7 +460,6 @@ async def test_activate_couch_wakes_tv_before_display_when_tv_off(tmp_path, monk
 
 @pytest.mark.asyncio
 async def test_layout_guard_starts_in_couch_and_stops_on_desk(tmp_path, monkeypatch):
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -487,17 +478,17 @@ async def test_layout_guard_starts_in_couch_and_stops_on_desk(tmp_path, monkeypa
             events.append("stop")
 
     for mod, name in [
-        (daemon_module.screen_lock_actions, "activate_couch"),
-        (daemon_module.screen_lock_actions, "activate_desk"),
-        (daemon_module.display_actions, "activate_couch"),
-        (daemon_module.display_actions, "activate_desk"),
-        (daemon_module.audio_actions, "activate_couch"),
-        (daemon_module.audio_actions, "activate_desk"),
-        (daemon_module.notifications_actions, "activate_couch"),
-        (daemon_module.notifications_actions, "activate_desk"),
+        (session_actions.screen_lock_actions, "activate_couch"),
+        (session_actions.screen_lock_actions, "activate_desk"),
+        (session_actions.display_actions, "activate_couch"),
+        (session_actions.display_actions, "activate_desk"),
+        (session_actions.audio_actions, "activate_couch"),
+        (session_actions.audio_actions, "activate_desk"),
+        (session_actions.notifications_actions, "activate_couch"),
+        (session_actions.notifications_actions, "activate_desk"),
     ]:
         monkeypatch.setattr(mod, name, _noop)
-    monkeypatch.setattr(daemon_module.layout_guard, "LayoutGuard", FakeGuard)
+    monkeypatch.setattr(session_actions.layout_guard, "LayoutGuard", FakeGuard)
 
     config = JoystickNotifyConfig()
     config.cec.enabled = False
@@ -515,7 +506,6 @@ async def test_layout_guard_starts_in_couch_and_stops_on_desk(tmp_path, monkeypa
 
 @pytest.mark.asyncio
 async def test_couch_follower_starts_on_entry_and_stops_on_desk(tmp_path, monkeypatch):
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -544,20 +534,20 @@ async def test_couch_follower_starts_on_entry_and_stops_on_desk(tmp_path, monkey
             events.append(("guard",))
 
     for mod, name in [
-        (daemon_module.screen_lock_actions, "activate_couch"),
-        (daemon_module.screen_lock_actions, "activate_desk"),
-        (daemon_module.display_actions, "activate_couch"),
-        (daemon_module.display_actions, "activate_desk"),
-        (daemon_module.audio_actions, "activate_couch"),
-        (daemon_module.audio_actions, "activate_desk"),
-        (daemon_module.notifications_actions, "activate_couch"),
-        (daemon_module.notifications_actions, "activate_desk"),
-        (daemon_module.cec_control, "wake_and_select_input"),
-        (daemon_module.cec_control, "standby_and_verify"),
+        (session_actions.screen_lock_actions, "activate_couch"),
+        (session_actions.screen_lock_actions, "activate_desk"),
+        (session_actions.display_actions, "activate_couch"),
+        (session_actions.display_actions, "activate_desk"),
+        (session_actions.audio_actions, "activate_couch"),
+        (session_actions.audio_actions, "activate_desk"),
+        (session_actions.notifications_actions, "activate_couch"),
+        (session_actions.notifications_actions, "activate_desk"),
+        (session_actions.cec_control, "wake_and_select_input"),
+        (session_actions.cec_control, "standby_and_verify"),
     ]:
         monkeypatch.setattr(mod, name, _noop)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_wake_and_verify)
-    monkeypatch.setattr(daemon_module.cec_follower, "CecFollower", FakeFollower)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_verify", fake_wake_and_verify)
+    monkeypatch.setattr(session_actions.cec_follower, "CecFollower", FakeFollower)
 
     config = JoystickNotifyConfig()
     config.cec.enabled = True
@@ -579,7 +569,6 @@ async def test_couch_follower_starts_on_entry_and_stops_on_desk(tmp_path, monkey
 
 @pytest.mark.asyncio
 async def test_activate_couch_reports_cec_failed_when_wake_unconfirmed(tmp_path, monkeypatch):
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -590,11 +579,11 @@ async def test_activate_couch_reports_cec_failed_when_wake_unconfirmed(tmp_path,
     async def fake_wake_and_verify(adapter, targets, health, **kwargs):
         return [0]  # TV never confirmed
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_select_input", fake_wake_and_select_input)
-    monkeypatch.setattr(daemon_module.cec_control, "wake_and_verify", fake_wake_and_verify)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_select_input", fake_wake_and_select_input)
+    monkeypatch.setattr(session_actions.cec_control, "wake_and_verify", fake_wake_and_verify)
 
     config = JoystickNotifyConfig()
     config.cec.enabled = True
@@ -618,7 +607,6 @@ async def test_activate_couch_reports_cec_failed_when_wake_unconfirmed(tmp_path,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("locked_at_entry", [True, False])
 async def test_exit_relocks_only_when_couch_started_from_a_locked_screen(tmp_path, monkeypatch, locked_at_entry):
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -632,13 +620,13 @@ async def test_exit_relocks_only_when_couch_started_from_a_locked_screen(tmp_pat
         locks.append(True)
         return True
 
-    for module in (daemon_module.display_actions, daemon_module.audio_actions):
+    for module in (session_actions.display_actions, session_actions.audio_actions):
         monkeypatch.setattr(module, "activate_couch", _noop)
         monkeypatch.setattr(module, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "get_active", fake_get_active)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "lock", fake_lock)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "get_active", fake_get_active)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "lock", fake_lock)
 
     config = JoystickNotifyConfig()
     config.screen_lock.enabled = True
@@ -659,7 +647,6 @@ async def test_exit_relocks_only_when_couch_started_from_a_locked_screen(tmp_pat
 async def test_couch_idle_engages_screensaver_only_when_screen_may_lock(tmp_path, monkeypatch, keep_unlocked):
     """The screensaver locks the screen, so couch idle must skip it while
     screen_lock.enabled (keep unlocked in couch mode) is on."""
-    from joystick_notify import daemon as daemon_module
 
     engaged = []
 
@@ -667,7 +654,7 @@ async def test_couch_idle_engages_screensaver_only_when_screen_may_lock(tmp_path
         engaged.append(True)
         return True
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_screensaver", fake_screensaver)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_screensaver", fake_screensaver)
 
     config = JoystickNotifyConfig()
     config.screen_lock.enabled = keep_unlocked
@@ -686,7 +673,6 @@ async def test_activate_couch_uses_display_and_audio_saved_after_startup(tmp_pat
     """Saving couch_port in the wizard must apply to the next couch
     transition; the daemon used to keep the display section it loaded at
     startup (couch_port == desk_port) until restarted."""
-    from joystick_notify import daemon as daemon_module
 
     async def _noop(*args, **kwargs):
         return None
@@ -699,9 +685,9 @@ async def test_activate_couch_uses_display_and_audio_saved_after_startup(tmp_pat
     async def fake_audio(audio, health):
         seen["couch_sink"] = audio.couch_sink
 
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_couch", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_couch", fake_display)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_couch", fake_audio)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_couch", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_couch", fake_display)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_couch", fake_audio)
 
     config_path = tmp_path / "config.toml"
     config = JoystickNotifyConfig()
@@ -726,7 +712,6 @@ async def test_activate_couch_uses_display_and_audio_saved_after_startup(tmp_pat
 @pytest.mark.asyncio
 @pytest.mark.parametrize("steam_background,teardown,expected", [(True, "", 1), (False, "", 0), (True, "custom.sh", 0)])
 async def test_activate_desk_restarts_steam_in_background_when_enabled(tmp_path, monkeypatch, steam_background, teardown, expected):
-    from joystick_notify import daemon as daemon_module
 
     order = []
 
@@ -742,11 +727,11 @@ async def test_activate_desk_restarts_steam_in_background_when_enabled(tmp_path,
     async def _noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(daemon_module.launchers, "exit_launched", fake_exit_launched)
-    monkeypatch.setattr(daemon_module.launchers, "start_steam_background", fake_start_background)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_desk", fake_display_desk)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.launchers, "exit_launched", fake_exit_launched)
+    monkeypatch.setattr(session_actions.launchers, "start_steam_background", fake_start_background)
+    monkeypatch.setattr(session_actions.display_actions, "activate_desk", fake_display_desk)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", _noop)
 
     config = JoystickNotifyConfig()
     config.on_connect.run = "steam-bigpicture"
@@ -767,7 +752,6 @@ async def test_activate_desk_restarts_steam_in_background_when_enabled(tmp_path,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("steam_background", [True, False])
 async def test_activate_desk_passes_steam_background_to_exit_launched(tmp_path, monkeypatch, steam_background):
-    from joystick_notify import daemon as daemon_module
 
     seen = []
 
@@ -777,11 +761,11 @@ async def test_activate_desk_passes_steam_background_to_exit_launched(tmp_path, 
     async def _noop(*args, **kwargs):
         return None
 
-    monkeypatch.setattr(daemon_module.launchers, "exit_launched", fake_exit_launched)
-    monkeypatch.setattr(daemon_module.launchers, "start_steam_background", _noop)
-    monkeypatch.setattr(daemon_module.display_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.audio_actions, "activate_desk", _noop)
-    monkeypatch.setattr(daemon_module.screen_lock_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.launchers, "exit_launched", fake_exit_launched)
+    monkeypatch.setattr(session_actions.launchers, "start_steam_background", _noop)
+    monkeypatch.setattr(session_actions.display_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.audio_actions, "activate_desk", _noop)
+    monkeypatch.setattr(session_actions.screen_lock_actions, "activate_desk", _noop)
 
     config = JoystickNotifyConfig()
     config.on_connect.run = "steam-bigpicture"

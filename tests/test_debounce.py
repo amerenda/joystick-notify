@@ -2,7 +2,7 @@ import asyncio
 
 import pytest
 
-from joystick_notify.debounce import Debouncer, RawEvent, RawKind, StableKind
+from joystick_notify.core.debounce import Debouncer, RawEvent, RawKind, StableKind
 
 
 class Recorder:

@@ -18,9 +18,9 @@ import logging
 from typing import Awaitable, Callable, Sequence
 
 from .devices.detect import find_evdev_path_for_device
-from .event_log import headline
-from .health import Health
-from .supervisor import supervise
+from .core.event_log import headline
+from .core.health import Health
+from .core.supervisor import supervise
 
 logger = logging.getLogger(__name__)
 

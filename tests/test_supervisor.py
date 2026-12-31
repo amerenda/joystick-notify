@@ -3,8 +3,8 @@ from pathlib import Path
 
 import pytest
 
-from joystick_notify.health import Health, Status
-from joystick_notify.supervisor import supervise
+from joystick_notify.core.health import Health, Status
+from joystick_notify.core.supervisor import supervise
 
 
 def make_health(tmp_path):

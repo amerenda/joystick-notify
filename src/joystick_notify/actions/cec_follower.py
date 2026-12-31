@@ -36,7 +36,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
-from ..health import Health
+from ..core.health import Health
 
 logger = logging.getLogger(__name__)
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from joystick_notify.health import Health, Status, read_snapshot
+from joystick_notify.core.health import Health, Status, read_snapshot
 
 
 def test_ok_only_components_yield_overall_ok(tmp_path):

@@ -4,7 +4,7 @@ from pathlib import Path
 from joystick_notify.actions import display
 from joystick_notify.actions.layout_guard import LayoutGuard
 from joystick_notify.config.schema import DisplayConfig
-from joystick_notify.health import Health
+from joystick_notify.core.health import Health
 
 
 def _out(name, connected=True, enabled=False, priority=2):

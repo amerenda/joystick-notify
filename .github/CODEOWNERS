@@ -1,0 +1,8 @@
+# joystick-notify core lock (src/joystick_notify/core/CONTRACT.md). Only Alex approves a change to these files.
+/core.lock @amerenda
+/src/joystick_notify/core/ @amerenda
+/tools/core_lock.py @amerenda
+/tests/test_core_contract.py @amerenda
+/tests/test_step_order.py @amerenda
+/.github/workflows/test.yml @amerenda
+/.github/CODEOWNERS @amerenda

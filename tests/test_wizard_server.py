@@ -940,7 +940,7 @@ def test_api_status_no_snapshot_yet(client):
 
 
 def test_api_status_reflects_health_registry(client, isolated_config):
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
 
     client.post("/setup-password", data={"password": "longenough1", "confirm": "longenough1"})
     health = Health()
@@ -963,7 +963,7 @@ def test_api_events_empty_when_nothing_logged_yet(client, isolated_config):
 def test_api_events_reflects_event_log(client, isolated_config):
     import logging
 
-    from joystick_notify.event_log import EventLogHandler
+    from joystick_notify.core.event_log import EventLogHandler
 
     logger = logging.getLogger("joystick_notify.wizard_test")
     logger.setLevel(logging.DEBUG)
@@ -982,7 +982,7 @@ def test_api_events_reflects_event_log(client, isolated_config):
 def test_api_events_default_level_hides_routine_info_shows_headline(client, isolated_config):
     import logging
 
-    from joystick_notify.event_log import EventLogHandler, headline
+    from joystick_notify.core.event_log import EventLogHandler, headline
 
     logger = logging.getLogger("joystick_notify.wizard_test2")
     logger.setLevel(logging.DEBUG)
@@ -1012,20 +1012,20 @@ class _FakeStateMachine:
     test_state_machine.py)."""
 
     def __init__(self):
-        from joystick_notify.state_machine import Mode
+        from joystick_notify.core.state_machine import Mode
 
         self.mode = Mode.DESK
         self.couch_calls = 0
         self.desk_calls = 0
 
     async def force_enter_couch(self):
-        from joystick_notify.state_machine import Mode
+        from joystick_notify.core.state_machine import Mode
 
         self.couch_calls += 1
         self.mode = Mode.COUCH
 
     async def force_exit_to_desk(self):
-        from joystick_notify.state_machine import Mode
+        from joystick_notify.core.state_machine import Mode
 
         self.desk_calls += 1
         self.mode = Mode.DESK
@@ -1180,7 +1180,7 @@ def test_api_screen_unlock_without_live_health_returns_503(client):
 
 
 def test_api_screen_unlock_and_lock_call_screen_lock_actions_with_the_cookie(isolated_config, monkeypatch):
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
     from joystick_notify.wizard import server as server_module
 
     calls = {"couch": 0, "desk": []}
@@ -1216,7 +1216,7 @@ def test_api_screen_unlock_twice_does_not_leak_a_second_cookie(isolated_config, 
     # Regression guard: an overlapping second stream calling unlock again
     # before the first one's lock must not acquire (and leak) a second
     # ScreenSaver.Inhibit() cookie.
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
     from joystick_notify.wizard import server as server_module
 
     calls = {"couch": 0}
@@ -1249,7 +1249,7 @@ def test_api_screen_unlock_restores_dpms_off_state_across_the_pair(isolated_conf
     # for a remote Sunshine stream. The pre-unlock DPMS-off set must be
     # captured once and restored after BOTH the unlock and lock calls,
     # not just the first.
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
     from joystick_notify.wizard import server as server_module
 
     calls = {"dpms_off_calls": []}
@@ -1286,7 +1286,7 @@ def test_api_screen_unlock_restores_dpms_off_state_across_the_pair(isolated_conf
 
 
 def test_api_screen_lock_without_prior_unlock_is_a_noop(isolated_config):
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
 
     app = create_app(health=Health())
     client = TestClient(app, follow_redirects=False)
@@ -1302,7 +1302,7 @@ def test_api_screen_lock_without_prior_unlock_is_a_noop(isolated_config):
 def test_api_screen_unlock_lock_bearer_token_scoped_correctly(isolated_config):
     # Same scoping guarantee as the mode-switch pair -- these two are
     # meant for Sunshine's hooks specifically, not a blanket /api/* grant.
-    from joystick_notify.health import Health
+    from joystick_notify.core.health import Health
 
     app = create_app(health=Health())
     client = TestClient(app, follow_redirects=False)

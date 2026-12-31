@@ -2,7 +2,7 @@ import asyncio
 from pathlib import Path
 
 from joystick_notify.actions import screen_lock
-from joystick_notify.health import Health, Status
+from joystick_notify.core.health import Health, Status
 
 # Real loginctl output captured live 2026-08-21 on archlinux while
 # diagnosing this exact issue -- SSH-spawned session scopes (SEAT="-")
